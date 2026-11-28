@@ -47,7 +47,7 @@ every rule that protects data in `Code.gs` (`withUser`, `isManager`, permission 
 2. **Work orders** — tasks (create/edit/start/done/approve), history, comments, templates, work requests. ← *done*
 3. **Readings & checks** — reading pages (one document per page per day), daily checklists, limits & alerts,
    meters, downtime. ← *done*
-4. **Stock & purchasing** — part movements, vendors, purchase orders, procedures, team schedule / time off.
+4. **Stock & purchasing** — part movements, vendors, purchase orders, procedures, team schedule / time off. ← *done*
 5. **PM, dashboard & reports** — repeating tasks and automation cycle, PM calendar / compliance, dashboard,
    reports and cost per machine (CSV download).
 6. **Public fault form, wiring and cutover** — switch in `sync.js`, Firebase Hosting or GitHub Pages, import live data,
@@ -119,3 +119,26 @@ finished job; title, assignee, flags and approval are the supervisor's.
 - The import also brings the reading layouts with their last 10 days (for the "odd reading" hints), the checklists,
   limits (renumbered), failure causes and each asset's latest running hours. Production needs the composite index in
   `firestore.indexes.json` (readings: page ↑, iso ↓).
+
+## Collections (phase 4)
+
+| Path | Fields |
+|---|---|
+| `spares/{id}` (+ `lastMove`) | the quantity still lives on the part (qty / available, used) |
+| `partMoves/{auto}` | at, key, type (Used / Returned / Received / Count), qty (signed), balance, order, orderAssignee, orderCreator, cost, by, spareId |
+| `partStock/{e_<no>, m_<no>}` | cost, vendorId, min, bin, alerted — parts people only (prices stay hidden from technicians) |
+| `vendors/{V001}` | name, phone, email, notes, active |
+| `purchaseOrders/{PO-0001}` | as `poOut` in Code.gs; the rules allow only the next step of Requested → Approved → Ordered → (Partly) received, or Cancelled |
+| `procedures/{P-001}` | name, category, steps[], failAssignee, active |
+| `procedureRuns/{RN-0001}` | as `runOut`, plus answers |
+| `taskRuns/{taskId}` | run, by — create-only; a work order with a procedure cannot be Done without it (rules) |
+| `availability/{username}` | workDays[], hours |
+| `timeOff/{O-001}` | username, from, to, type, note |
+
+- A stock movement is one transaction: the part's new quantity plus the movement record. A technician without the
+  stock right may only Use / Return on their own open work order; the rules check that the quantity changed by exactly
+  the movement, never below zero, and that "available" (what was received) does not drop. Their movements carry no
+  price: the price is filled in from `partStock` when someone with the right reads the work order.
+- Parts on a work order are found through `orderAssignee` / `orderCreator` on the movement, so a technician's phone can
+  ask only for the movements it may read.
+- Job time estimates for someone with the tasks right (not a manager) use only the work orders they made.

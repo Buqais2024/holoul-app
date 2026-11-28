@@ -44,7 +44,7 @@ service cloud.firestore {
     }
     function validSpare(d) {
       return d.keys().hasOnly(['kind', 'no', 'brand', 'desc', 'qty', 'name', 'required', 'available', 'used',
-                               'machine', 'status', 'seq', 'updated', 'updatedBy'])
+                               'machine', 'status', 'seq', 'updated', 'updatedBy', 'lastMove'])
         && d.kind in ['electrical', 'mechanical'] && str(d.no, 60) && d.no.size() > 0
         && d.status in ['Active', 'Deleted'] && d.seq is number;
     }
@@ -103,6 +103,12 @@ service cloud.firestore {
       allow read: if authed();
       allow create, update: if can('spares') && validSpare(request.resource.data) && stamped(request.resource.data)
         && (resource == null || resource.data.kind == request.resource.data.kind);
+      // a technician using / returning a part on their own work order: only the quantity moves, by exactly the
+      // movement written with it (partMoves/<lastMove>, checked there)
+      allow update: if authed() && stamped(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'used', 'available', 'lastMove', 'updated', 'updatedBy'])
+        && request.resource.data.lastMove != resource.data.get('lastMove', '')
+        && stockMoveMatches(id, resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -140,7 +146,7 @@ service cloud.firestore {
                                'priority', 'due', 'link', 'status', 'started', 'done', 'doneNote', 'donePhoto', 'updated', 'updatedAt',
                                'updatedBy', 'equipmentNo', 'line', 'location', 'category', 'needNote', 'needPhoto', 'approval', 'approvalBy',
                                'hours', 'source', 'assets', 'needSignature', 'signed', 'signedName', 'procedure', 'mentioned', 'reminded',
-                               'assetNos', 'limitId'])
+                               'assetNos', 'limitId', 'runId'])
         && d.id == id && id.matches('^T-[0-9]{4,}$') && d.get('assetNos', []) is list && d.get('assetNos', []).size() <= 8
         && str(d.title, 140) && d.title.size() > 0 && str(d.details, 2000) && str(d.assignee, 30) && str(d.createdBy, 30)
         && d.status in ['Open', 'In progress', 'Done', 'Cancelled'] && d.priority in ['Low', 'Normal', 'High', 'Urgent']
@@ -153,7 +159,8 @@ service cloud.firestore {
     function finishOk(o, n, id) {
       return (!o.needNote || n.doneNote.size() > 0) && (!o.needPhoto || n.donePhoto.size() > 0)
         && (!o.needSignature || (n.signed == true && existsAfter(/databases/$(db)/documents/signatures/$(id))))
-        && n.approval == (o.approval == 'Required' ? 'Pending' : o.approval);
+        && n.approval == (o.approval == 'Required' ? 'Pending' : o.approval)
+        && (o.get('procedure', '') == '' || exists(/databases/$(db)/documents/taskRuns/$(id)));
     }
     function workerUpdate(o, n, id) {
       return o.assignee == uname() && o.status != 'Cancelled'
@@ -180,6 +187,12 @@ service cloud.firestore {
               && exists(/databases/$(db)/documents/limits/$(request.resource.data.limitId))
               && getAfter(/databases/$(db)/documents/limits/$(request.resource.data.limitId)).data.openTask == id
               && request.resource.data.assignee == get(/databases/$(db)/documents/limits/$(request.resource.data.limitId)).data.assignee
+              && assignableUser(request.resource.data.assignee))
+          // failed steps of a procedure: the run made in the same write names this work order
+          || (request.resource.data.source == 'Procedure' && authed() && request.resource.data.runId is string
+              && getAfter(/databases/$(db)/documents/procedureRuns/$(request.resource.data.runId)).data.order == id
+              && getAfter(/databases/$(db)/documents/procedureRuns/$(request.resource.data.runId)).data.by == uname()
+              && getAfter(/databases/$(db)/documents/procedureRuns/$(request.resource.data.runId)).data.failed > 0
               && assignableUser(request.resource.data.assignee)));
       allow update: if validTask(request.resource.data, id) && (
           (isManager() && (request.resource.data.assignee == resource.data.assignee || assignableUser(request.resource.data.assignee)))
@@ -236,7 +249,8 @@ service cloud.firestore {
     function countRight(name) {
       // tasks: also operators (fault work orders) and readers (limit work orders); the task rules decide what they may create
       return (name == 'tasks' && (can('tasks') || (authed() && (me().equipment != '' || readsPages()))))
-        || (name in ['requests', 'downtime'] && authed()) || (name in ['templates', 'limits'] && isManager());
+        || (name in ['requests', 'downtime', 'runs'] && authed()) || (name in ['templates', 'limits', 'procedures', 'timeOff'] && isManager())
+        || (name in ['vendors', 'purchaseOrders'] && can('spares'));
     }
 
     match /requests/{id} {
@@ -382,6 +396,108 @@ service cloud.firestore {
         && getAfter(taskPath(request.resource.data.openTask)).data.limitId == id
         && (resource.data.openTask == '' || !exists(taskPath(resource.data.openTask))
             || get(taskPath(resource.data.openTask)).data.status in ['Done', 'Cancelled']);
+    }
+
+    // ================= phase 4: stock, vendors, purchase orders, procedures, schedule =================
+
+    // On-hand quantity of a spare part ('' counts as 0, like an empty cell).
+    function numv(v) { return v is number ? v : 0; }
+    function onHand(d) { return d.kind == 'electrical' ? numv(d.get('qty', '')) : numv(d.get('available', '')) - numv(d.get('used', '')); }
+    function movePath(m) { return /databases/$(db)/documents/partMoves/$(m); }
+    function sparePath(s) { return /databases/$(db)/documents/spares/$(s); }
+    // The spare part's new quantity is the old one plus the movement written with it, never below zero;
+    // a technician cannot lower what was received (mechanical "available").
+    function stockMoveMatches(id, o, n) {
+      let m = getAfter(movePath(n.lastMove)).data;
+      return !exists(movePath(n.lastMove)) && m.spareId == id && m.by == uname() && m.type in ['Used', 'Returned']
+        && math.abs(onHand(n) - onHand(o) - m.qty) < 0.0005 && onHand(n) > -0.0005
+        && (n.kind == 'electrical' || (numv(n.get('used', '')) >= 0 && numv(n.get('available', '')) >= numv(o.get('available', ''))));
+    }
+    match /partMoves/{m} {
+      allow read: if can('spares') || (authed() && (resource.data.orderAssignee == uname() || resource.data.orderCreator == uname()));
+      allow create: if authed() && request.resource.data.by == uname() && request.resource.data.qty is number
+        && request.resource.data.keys().hasOnly(['at', 'ms', 'key', 'kind', 'no', 'name', 'type', 'qty', 'balance', 'order', 'orderAssignee',
+                                                 'orderCreator', 'cost', 'by', 'note', 'spareId'])
+        && request.resource.data.type in ['Used', 'Returned', 'Received', 'Count']
+        && getAfter(sparePath(request.resource.data.spareId)).data.lastMove == m
+        // who may read it follows the work order it was used on
+        && (request.resource.data.order == ''
+              ? (request.resource.data.orderAssignee == '' && request.resource.data.orderCreator == '')
+              : (request.resource.data.orderAssignee == get(taskPath(request.resource.data.order)).data.assignee
+                 && request.resource.data.orderCreator == get(taskPath(request.resource.data.order)).data.createdBy))
+        // without the stock right: only use / return on your own open work order, and no prices
+        && (can('spares') || (request.resource.data.type in ['Used', 'Returned'] && request.resource.data.order != ''
+              && get(taskPath(request.resource.data.order)).data.assignee == uname()
+              && get(taskPath(request.resource.data.order)).data.status != 'Cancelled'
+              && request.resource.data.cost == null));
+    }
+    match /partStock/{id} {
+      allow read: if can('spares');
+      allow create, update: if can('spares') && stamped(request.resource.data)
+        && request.resource.data.keys().hasOnly(['key', 'kind', 'no', 'cost', 'vendorId', 'min', 'bin', 'alerted', 'updated', 'updatedBy']);
+    }
+    match /vendors/{id} {
+      allow read: if can('spares');
+      allow create, update: if can('spares') && id.matches('^V[0-9]{3,}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.keys().hasOnly(['id', 'name', 'phone', 'email', 'notes', 'active', 'updated', 'updatedBy'])
+        && str(request.resource.data.name, 80) && str(request.resource.data.notes, 300);
+    }
+
+    // Procedures: the supervisor writes them; anyone runs them. A run on a work order leaves taskRuns/<order>, once.
+    match /procedures/{id} {
+      allow read: if authed();
+      allow create, update: if isManager() && id.matches('^P-[0-9]{3,}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.steps is list && request.resource.data.steps.size() <= 40;
+    }
+    match /procedureRuns/{id} {
+      allow read: if isManager() || (authed() && resource.data.by == uname());
+      allow create: if authed() && id.matches('^RN-[0-9]{4,}$') && request.resource.data.id == id && request.resource.data.by == uname()
+        && request.resource.data.atServer == request.time
+        && request.resource.data.keys().hasOnly(['id', 'procedureId', 'procedure', 'taskId', 'assetNo', 'asset', 'by', 'name', 'at', 'answers',
+                                                 'failed', 'result', 'order', 'atServer'])
+        && exists(/databases/$(db)/documents/procedures/$(request.resource.data.procedureId))
+        && (request.resource.data.taskId == ''
+            || ((get(taskPath(request.resource.data.taskId)).data.assignee == uname() || isManager())
+                && get(taskPath(request.resource.data.taskId)).data.status in ['Open', 'In progress']
+                && getAfter(/databases/$(db)/documents/taskRuns/$(request.resource.data.taskId)).data.run == id))
+        && (request.resource.data.order == '' || getAfter(taskPath(request.resource.data.order)).data.runId == id);
+    }
+    match /taskRuns/{taskId} {
+      allow get: if authed();
+      allow create: if authed() && request.resource.data.by == uname() && request.resource.data.keys().hasOnly(['run', 'by'])
+        && getAfter(/databases/$(db)/documents/procedureRuns/$(request.resource.data.run)).data.taskId == taskId;
+    }
+
+    // Purchase orders move one step at a time: Requested → Approved (supervisor) → Ordered → (Partly) received.
+    function poSteps(o, n, keys) { return n.diff(o).affectedKeys().hasOnly(keys.concat(['status', 'updated', 'updatedBy'])); }
+    match /purchaseOrders/{id} {
+      allow read: if can('spares');
+      allow create: if can('spares') && id.matches('^PO-[0-9]{4,}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.status == 'Requested' && request.resource.data.by == uname()
+        && request.resource.data.lines is list && request.resource.data.lines.size() <= 30;
+      allow update: if stamped(request.resource.data) && (
+          (isManager() && resource.data.status == 'Requested' && request.resource.data.status in ['Approved', 'Rejected']
+            && request.resource.data.decidedBy == uname() && poSteps(resource.data, request.resource.data, ['decidedBy', 'decided', 'decisionNote']))
+          || (can('spares') && resource.data.status == 'Approved' && request.resource.data.status == 'Ordered'
+            && poSteps(resource.data, request.resource.data, ['ordered']))
+          || (can('spares') && resource.data.status in ['Ordered', 'Partly received'] && request.resource.data.status in ['Partly received', 'Received']
+            && poSteps(resource.data, request.resource.data, ['lines', 'received']))
+          || ((isManager() || (can('spares') && resource.data.status == 'Requested' && resource.data.by == uname()))
+            && resource.data.status in ['Requested', 'Approved', 'Ordered', 'Partly received'] && request.resource.data.status == 'Cancelled'
+            && request.resource.data.decidedBy == uname() && poSteps(resource.data, request.resource.data, ['decidedBy', 'decided', 'decisionNote'])));
+    }
+
+    // Shifts and time off: the supervisor sets them; people who plan work read them (day-off warnings).
+    match /availability/{u} {
+      allow read: if can('tasks');
+      allow create, update: if isManager() && request.resource.data.username == u && request.resource.data.workDays is list
+        && request.resource.data.hours is number && request.resource.data.hours >= 0 && request.resource.data.hours <= 24 && stamped(request.resource.data);
+    }
+    match /timeOff/{id} {
+      allow read: if can('tasks');
+      allow create: if isManager() && id.matches('^O-[0-9]{3,}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.to >= request.resource.data.from;
+      allow delete: if isManager();
     }
 
     // everything else: closed

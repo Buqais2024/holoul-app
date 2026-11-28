@@ -35,6 +35,9 @@
   const DOWNTIME_TYPES = ['Unplanned', 'Planned'];
   const DEFAULT_CAUSES = ['Mechanical wear', 'Electrical fault', 'Operator error', 'Lack of lubrication', 'Material jam', 'Power loss',
                           'Sensor fault', 'Planned maintenance', 'Other'];
+  const STEP_TYPES = ['passfail', 'check', 'number', 'text'];
+  const OFF_TYPES = ['Leave', 'Sick', 'Off shift', 'Training'];
+  const DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4];   // Sunday to Thursday
   const PHOTO_REF = /^fbphoto:[A-Za-z0-9_-]{1,120}$/;    // a photo kept in Firestore (uploads/<id>)
   const VOICE_REF = 'fbvoice:';
   const MAIL_DOMAIN = 'holoul.app';
@@ -648,7 +651,7 @@
       addHistory(b, id, 'Created', user, 'Assigned to ' + who.username);
       notify(b, user, who.username, { kind: 'assigned', id, title, equipment: equipLabel(t), priority: t.priority, by: user.name });
       await b.commit();
-      return { ok: true, task: taskOut(t), notified: { devices: 0, sent: 0 }, warning: '' };
+      return { ok: true, task: taskOut(t), notified: { devices: 0, sent: 0 }, warning: await offWarning(who.username, t.due).catch(() => '') };
     }
 
     /** Supervisor changes: edit fields, reassign, cancel, reopen. */
@@ -686,7 +689,8 @@
       addHistory(b, t.id, notes.length ? notes.join('; ') : 'Edited', user, f.note || '');
       if (notifyNew) notify(b, user, notifyNew, { kind: 'assigned', id: t.id, title: t.title, equipment: equipLabel(t), priority: t.priority, by: user.name });
       await b.commit();
-      return { ok: true, task: taskOut(t), notified: null, warning: '' };
+      return { ok: true, task: taskOut(t), notified: null,
+               warning: t.status === 'Open' || t.status === 'In progress' ? await offWarning(t.assignee, t.due).catch(() => '') : '' };
     }
 
     /** Technician: Start / Done (with note + photo + signature). Safe to send again. A plain write, so it also works
@@ -709,8 +713,9 @@
           if (t.needNote && !note) throw new Error('Write what was done before finishing this task');
           if (t.needPhoto && !f.photo) throw new Error('Add a photo before finishing this task');
           if (t.procedure) {
+            // taskRuns/<id> is written with the run; the rules check it too, so a job cannot skip its procedure
             let done = false;
-            try { done = !(await getDocs(query(collection(db, 'procedureRuns'), where('taskId', '==', t.id)))).empty; } catch (err) { done = false; }
+            try { done = (await getDoc(ref('taskRuns', t.id))).exists(); } catch (err) { done = false; }
             if (!done) throw new Error('Complete the procedure before finishing this task');
           }
           if (t.needSignature && !f.signature) throw new Error('Get a signature before finishing this task');
@@ -1496,6 +1501,711 @@
       return id;
     }
 
+    /* ================= phase 4: stock, vendors, purchase orders, procedures, schedule ================= */
+
+    const round3 = x => Math.round(x * 1000) / 1000;
+    const n0 = v => numOf(v) || 0;
+    const canUseParts = u => !!u && (isManager(u) || canEditSpares(u));
+    const partKey = (kind, no) => (kind === 'mechanical' ? 'm:' : 'e:') + String(no || '').trim();
+    const stockId = (kind, no) => (kind === 'mechanical' ? 'm_' : 'e_') + safeKey(no);
+
+    /** Quantity from a form: a number above 0 (up to 3 decimals). */
+    function qtyOf(v, label) {
+      const n = numOf(v);
+      if (n === null || n <= 0 || n > 1000000) throw new Error((label || 'Quantity') + ' must be a number above 0');
+      return round3(n);
+    }
+    function cleanCost(v) {
+      const n = numOf(v);
+      if (n === null || n < 0 || n > 10000000) throw new Error('Unit cost must be a number, 0 or more');
+      return round3(n);
+    }
+    const onHandOf = (kind, p) => (kind === 'electrical' ? n0(p.qty) : round3(n0(p.available) - n0(p.used)));
+    /** Mechanical: remaining below the required quantity. Electrical: at or under its minimum (no minimum: only when none is left). */
+    function partIsLow(kind, onHand, required, min) {
+      if (kind === 'mechanical') return required !== null && required !== undefined && required !== '' && onHand < n0(required);
+      return min !== null && min !== undefined && min !== '' ? onHand <= n0(min) : onHand <= 0;
+    }
+    async function partFind(kind, no) {
+      kind = kind === 'mechanical' ? 'mechanical' : 'electrical';
+      no = clean(no, 60);
+      const d = (await getDocs(query(collection(db, 'spares'), where('kind', '==', kind), where('no', '==', no)))).docs
+        .filter(x => x.data().status !== 'Deleted')[0];
+      if (!d) throw new Error('Part not found');
+      const p = d.data();
+      const o = { kind, no, id: d.id, key: partKey(kind, no), raw: p };
+      if (kind === 'electrical') { o.name = p.desc; o.onHand = n0(p.qty); }
+      else { o.name = p.name; o.required = p.required === '' ? null : n0(p.required); o.used = n0(p.used); o.available = n0(p.available); o.onHand = round3(o.available - o.used); }
+      return o;
+    }
+    const stockOut = r => (r ? { cost: r.cost === '' || r.cost == null ? null : Number(r.cost), vendorId: r.vendorId || '',
+      min: r.min === '' || r.min == null ? null : Number(r.min), bin: r.bin || '' } : { cost: null, vendorId: '', min: null, bin: '' });
+    async function stockOf(kind, no) {
+      const s = await getDoc(ref('partStock', stockId(kind, no)));
+      return s.exists() ? s.data() : null;
+    }
+
+    /** Everything the Parts list needs beyond the spare-part rows: price, vendor, minimum, bin, which parts are low. */
+    async function stockBundle(user, spares) {
+      const by = {};
+      (await getDocs(collection(db, 'partStock'))).docs.forEach(d => { by[d.data().key] = stockOut(d.data()); });
+      const low = [];
+      ['electrical', 'mechanical'].forEach(kind => (spares[kind] || []).filter(p => !p.deleted).forEach(p => {
+        const st = by[partKey(kind, p.no)];
+        if (partIsLow(kind, onHandOf(kind, p), kind === 'mechanical' ? p.required : null, st ? st.min : null)) low.push(partKey(kind, p.no));
+      }));
+      const vendors = (await getDocs(collection(db, 'vendors'))).docs.map(d => vendorOut(d.data())).filter(v => v.active);
+      return { stock: by, low, vendors };
+    }
+
+    /** One stock movement, in one transaction: the new quantity on the spare part and the movement record that explains it.
+     *  The rules check that the quantity changed by exactly the movement, so a technician cannot touch the stock otherwise. */
+    async function moveStock(user, p, type, q, extra) {
+      extra = extra || {};
+      const money = canUseParts(user);
+      const st = money ? await stockOf(p.kind, p.no) : null;
+      const moveRef = doc(collection(db, 'partMoves'));
+      let balance;
+      await runTransaction(db, async tx => {
+        const s = await tx.get(ref('spares', p.id));
+        const cur = s.data();
+        if (!cur || cur.status === 'Deleted') throw new Error('Part not found');
+        const next = {};
+        if (p.kind === 'electrical') {
+          const have = n0(cur.qty);
+          if (type === 'Used' && q > have + 1e-9) throw new Error('Only ' + have + ' in stock — count the stock first if that is wrong');
+          next.qty = round3(type === 'Used' ? have - q : type === 'Count' ? q : have + q);
+          balance = next.qty;
+        } else {
+          let used = n0(cur.used), avail = n0(cur.available);
+          if (type === 'Used' && q > round3(avail - used) + 1e-9) throw new Error('Only ' + round3(avail - used) + ' in stock — count the stock first if that is wrong');
+          if (type === 'Used') used = used + q;
+          else if (type === 'Returned') { if (q > used) avail = avail + (q - used); used = Math.max(0, used - q); }
+          else if (type === 'Received') avail = avail + q;
+          else avail = q + used;                                    // Count: on hand becomes q
+          next.used = round3(used); next.available = round3(avail);
+          balance = round3(avail - used);
+        }
+        const before = onHandOf(p.kind, cur);
+        const qty = type === 'Count' ? round3(balance - before) : type === 'Used' ? -q : q;
+        tx.set(ref('spares', p.id), Object.assign({}, cur, next, { lastMove: moveRef.id }, stamp(user)));
+        tx.set(moveRef, { at: nowText(), ms: now().getTime(), key: p.key, kind: p.kind, no: p.no, name: clean(p.name, 200), type, qty,
+          balance, order: extra.order || '', orderAssignee: extra.orderAssignee || '', orderCreator: extra.orderCreator || '',
+          cost: extra.cost !== undefined ? extra.cost : (st && st.cost !== '' && st.cost != null ? Number(st.cost) : null),
+          by: user.username, note: clean(extra.note, 200), spareId: p.id });
+      });
+      if (money) await lowStockCheck(user, p, balance).catch(() => {});
+      return balance;
+    }
+    /** A part that has just become low is announced once to the managers; one that recovered may be announced again later. */
+    async function lowStockCheck(user, p, onHand) {
+      const st = await stockOf(p.kind, p.no);
+      const fresh = await partFind(p.kind, p.no);
+      const low = partIsLow(p.kind, onHand, p.kind === 'mechanical' ? fresh.required : null, st ? st.min : null);
+      const was = !!(st && st.alerted);
+      if (low === was) return;
+      const b = writeBatch(db);
+      b.set(ref('partStock', stockId(p.kind, p.no)), Object.assign({ key: p.key, kind: p.kind, no: p.no, cost: '', vendorId: '', min: '', bin: '' },
+        st || {}, { alerted: low }, stamp(user)));
+      if (low) (await allUsers()).filter(u => u.active && isManagerRole(u.role))
+        .forEach(u => notify(b, user, u.username, { kind: 'lowstock', id: p.key, title: p.name, by: user.name }));
+      await b.commit();
+    }
+    async function upsertStock(user, p, patch) {
+      const st = await stockOf(p.kind, p.no);
+      const b = writeBatch(db);
+      b.set(ref('partStock', stockId(p.kind, p.no)), Object.assign({ key: p.key, kind: p.kind, no: p.no, cost: '', vendorId: '', min: '', bin: '', alerted: false },
+        st || {}, patch, stamp(user)));
+      await b.commit();
+    }
+
+    const moveOut = (r, money) => ({ at: r.at, key: r.key, kind: r.kind, no: r.no, name: r.name, type: r.type, qty: r.qty, balance: r.balance,
+      order: r.order, cost: money ? (r.cost == null ? null : r.cost) : null, by: r.by, note: r.note || '' });
+    const byTime = (a, b) => String(a.at).localeCompare(String(b.at)) || (a.ms || 0) - (b.ms || 0);
+    /** Movements on a work order. People without the stock right only ever ask for the ones they may read. */
+    async function movesOnOrder(user, id) {
+      const col = collection(db, 'partMoves');
+      if (canUseParts(user)) return (await getDocs(query(col, where('order', '==', id)))).docs.map(d => d.data());
+      const seen = {}, out = [];
+      for (const f of ['orderAssignee', 'orderCreator']) {
+        (await getDocs(query(col, where(f, '==', user.username)))).docs.forEach(d => {
+          if (!seen[d.id] && d.data().order === id) { seen[d.id] = true; out.push(d.data()); }
+        });
+      }
+      return out;
+    }
+    const canPartsOnOrder = (user, t) => canUseParts(user) || (lc(t.assignee) === lc(user.username) && t.status !== 'Cancelled');
+
+    async function partUse(user, f) {
+      f = f || {};
+      const type = f.type === 'Returned' ? 'Returned' : 'Used';
+      const order = clean(f.order, 30);
+      let task = null;
+      if (order) task = await findTask(order, user).catch(err => { throw /someone else/.test(err.message) ? new Error('You do not have permission to log parts') : new Error('Work order not found'); });
+      if (task ? !canPartsOnOrder(user, task) : !canUseParts(user)) throw new Error('You do not have permission to log parts');
+      const p = await partFind(f.kind, f.no), q = qtyOf(f.qty);
+      if (type === 'Returned') {
+        if (!order) throw new Error('Choose the work order the part came back from');
+        const net = round3((await movesOnOrder(user, order)).filter(m => m.key === p.key && (m.type === 'Used' || m.type === 'Returned')).reduce((a, m) => a - m.qty, 0));
+        if (q > net) throw new Error('Only ' + net + ' of this part was used on that work order');
+      }
+      const balance = await moveStock(user, p, type, q, { order, orderAssignee: task ? task.assignee : '', orderCreator: task ? task.createdBy : '', note: f.note });
+      return { ok: true, balance, name: p.name };
+    }
+    async function partReceive(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to change spare parts');
+      f = f || {};
+      const p = await partFind(f.kind, f.no), q = qtyOf(f.qty);
+      let cost;
+      if (f.cost !== undefined && String(f.cost).trim() !== '') { cost = cleanCost(f.cost); await upsertStock(user, p, { cost }); }
+      const balance = await moveStock(user, p, 'Received', q, { cost, note: f.note });
+      return { ok: true, balance };
+    }
+    async function partCount(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to change spare parts');
+      f = f || {};
+      const p = await partFind(f.kind, f.no);
+      const n = numOf(f.counted);
+      if (n === null || n < 0 || n > 1000000) throw new Error('Counted quantity must be a number, 0 or more');
+      const counted = round3(n), diff = round3(counted - p.onHand);
+      const balance = await moveStock(user, p, 'Count', counted, { note: f.note || 'Stock count' });
+      return { ok: true, balance, difference: diff };
+    }
+    async function partDetails(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to change spare parts');
+      f = f || {};
+      const p = await partFind(f.kind, f.no), patch = {};
+      if (f.cost !== undefined) patch.cost = String(f.cost).trim() === '' ? '' : cleanCost(f.cost);
+      if (f.vendorId !== undefined) {
+        const v = clean(f.vendorId, 20);
+        if (v) { const s = await getDoc(ref('vendors', v)); if (!s.exists() || s.data().active === false) throw new Error('Vendor not found'); }
+        patch.vendorId = v;
+      }
+      if (f.min !== undefined) {
+        if (p.kind === 'mechanical') throw new Error('For mechanical parts the minimum is the Required qty');
+        const raw = String(f.min).trim();
+        if (raw !== '' && (numOf(raw) === null || numOf(raw) < 0 || numOf(raw) > 1000000)) throw new Error('Minimum must be a number, 0 or more');
+        patch.min = raw === '' ? '' : round3(numOf(raw));
+      }
+      if (f.bin !== undefined) patch.bin = clean(f.bin, 40);
+      await upsertStock(user, p, patch);
+      await lowStockCheck(user, p, p.onHand).catch(() => {});
+      return { ok: true };
+    }
+    async function partInfo(user, kind, no) {
+      if (!canSeeSpares(user)) throw new Error('You do not have access to spare parts');
+      const p = await partFind(kind, no);
+      const st = stockOut(await stockOf(p.kind, p.no));
+      const v = st.vendorId ? await getDoc(ref('vendors', st.vendorId)) : null;
+      const log = (await getDocs(query(collection(db, 'partMoves'), where('key', '==', p.key)))).docs.map(d => d.data()).sort(byTime).reverse();
+      const cutoff = addDays(todayIso(now()), -90);
+      const recent = log.filter(m => String(m.at).slice(0, 10) >= cutoff);
+      const used90 = recent.filter(m => m.type === 'Used').reduce((a, m) => a - m.qty, 0) - recent.filter(m => m.type === 'Returned').reduce((a, m) => a + m.qty, 0);
+      return { ok: true, part: { key: p.key, kind: p.kind, no: p.no, name: p.name, onHand: p.onHand, required: p.required === undefined ? null : p.required },
+        stock: st, vendor: v && v.exists() ? vendorOut(v.data()) : null, low: partIsLow(p.kind, p.onHand, p.required, st.min),
+        value: st.cost === null ? null : round3(st.cost * Math.max(0, p.onHand)), used90: round3(used90),
+        moves: log.slice(0, 40).map(m => moveOut(Object.assign({}, m, { cost: m.cost == null ? st.cost : m.cost }), true)) };
+    }
+    /** Search for the "add a part" picker on a work order. */
+    async function partsLookup(user, q) {
+      const mine = canUseParts(user) || (await getDocs(query(collection(db, 'tasks'), where('assignee', '==', user.username)))).docs
+        .some(d => d.data().status === 'Open' || d.data().status === 'In progress');
+      if (!mine) throw new Error('You do not have permission to log parts');
+      const s = lc(q), sp = await sparesList(false), out = [];
+      ['mechanical', 'electrical'].forEach(kind => sp[kind].forEach(p => {
+        const name = kind === 'mechanical' ? p.name : p.desc;
+        if (s && [p.no, name, kind === 'mechanical' ? p.machine : p.brand].join(' ').toLowerCase().indexOf(s) < 0) return;
+        out.push({ kind, no: p.no, name, onHand: onHandOf(kind, p), sub: kind === 'mechanical' ? p.machine : p.brand });
+      }));
+      return { ok: true, parts: out.slice(0, 25), more: Math.max(0, out.length - 25) };
+    }
+    async function taskParts(user, id) {
+      const task = await findTask(id, user).catch(err => { throw /someone else/.test(err.message) ? new Error('You do not have permission to see the parts of this work order') : err; });
+      if (!(canUseParts(user) || lc(task.assignee) === lc(user.username) || lc(task.createdBy) === lc(user.username))) throw new Error('You do not have permission to see the parts of this work order');
+      const money = canSeeSpares(user);
+      const costs = {};
+      if (money) (await getDocs(collection(db, 'partStock'))).docs.forEach(d => { costs[d.data().key] = stockOut(d.data()).cost; });
+      const moves = (await movesOnOrder(user, task.id)).filter(m => m.type === 'Used' || m.type === 'Returned').sort(byTime)
+        .map(m => moveOut(Object.assign({}, m, { cost: m.cost == null ? (costs[m.key] == null ? null : costs[m.key]) : m.cost }), money));
+      const net = {};
+      moves.forEach(m => { const n = net[m.key] = net[m.key] || { key: m.key, kind: m.kind, no: m.no, name: m.name, qty: 0, cost: 0 }; n.qty += -m.qty; n.cost += -m.qty * (m.cost || 0); });
+      const lines = Object.keys(net).map(k => net[k]).filter(n => round3(n.qty) !== 0);
+      lines.forEach(n => { n.qty = round3(n.qty); n.cost = round3(n.cost); if (!money) delete n.cost; });
+      return { ok: true, lines, moves, total: money ? round3(lines.reduce((a, n) => a + n.cost, 0)) : null,
+               canAdd: canPartsOnOrder(user, task) && task.status !== 'Cancelled' };
+    }
+
+    /* ---- vendors ---- */
+    const vendorOut = r => ({ id: r.id, name: r.name, phone: r.phone || '', email: r.email || '', notes: r.notes || '', active: r.active !== false });
+    async function vendorsList(user) {
+      if (!canSeeSpares(user)) throw new Error('You do not have access to spare parts');
+      const list = (await getDocs(collection(db, 'vendors'))).docs.map(d => vendorOut(d.data())).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      return { ok: true, vendors: list, canEdit: canUseParts(user) };
+    }
+    async function vendorSave(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to change spare parts');
+      f = f || {};
+      const name = clean(f.name, 80);
+      if (!name) throw new Error('Enter the vendor name');
+      const email = clean(f.email, 80);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address');
+      const rows = (await getDocs(collection(db, 'vendors'))).docs.map(d => d.data());
+      if (rows.some(r => lc(r.name) === lc(name) && r.id !== f.id)) throw new Error('A vendor with this name already exists');
+      const old = f.id ? rows.filter(r => r.id === f.id)[0] : null;
+      if (f.id && !old) throw new Error('Vendor not found');
+      const data = { name, phone: clean(f.phone, 30), email, notes: clean(f.notes, 300), active: f.active !== false, ...stamp(user) };
+      if (old) { const b = writeBatch(db); b.set(ref('vendors', old.id), Object.assign({ id: old.id }, data)); await b.commit(); return { ok: true, id: old.id }; }
+      const id = await runTransaction(db, async tx => {
+        const id = 'V' + String(await nextNo(tx, 'vendors')).padStart(3, '0');
+        tx.set(ref('vendors', id), Object.assign({ id }, data));
+        return id;
+      });
+      return { ok: true, id };
+    }
+
+    /* ---- procedures: checklists with pass / fail, numbers, and steps that show only after a pass or a fail ---- */
+    function cleanSteps(list) {
+      if (!Array.isArray(list) || !list.length) throw new Error('Add at least one step');
+      if (list.length > 40) throw new Error('A procedure can have up to 40 steps');
+      return list.map((s, i) => {
+        s = s || {};
+        const text = clean(s.text, 200);
+        if (!text) throw new Error('Step ' + (i + 1) + ' needs some text');
+        const st = { id: 's' + (i + 1), text, type: STEP_TYPES.indexOf(s.type) >= 0 ? s.type : 'passfail', required: !(s.required === false || s.required === 'false') };
+        if (st.type === 'number') {
+          st.unit = clean(s.unit, 12);
+          ['min', 'max'].forEach(k => {
+            if (s[k] === undefined || s[k] === null || String(s[k]).trim() === '') return;
+            const n = numOf(s[k]);
+            if (n === null) throw new Error('Step ' + (i + 1) + ': ' + k + ' must be a number');
+            st[k] = n;
+          });
+          if (st.min !== undefined && st.max !== undefined && st.min > st.max) throw new Error('Step ' + (i + 1) + ': the minimum is above the maximum');
+        }
+        if (s.showIf && s.showIf.step) {
+          const n = Number(String(s.showIf.step).replace(/^s/, ''));
+          if (!(n >= 1 && n <= i) || !isFinite(n)) throw new Error('Step ' + (i + 1) + ': a condition must depend on an earlier step');
+          if ((list[n - 1].type || 'passfail') !== 'passfail') throw new Error('Step ' + (i + 1) + ': a condition can depend only on a pass/fail step');
+          st.showIf = { step: 's' + n, when: s.showIf.when === 'pass' ? 'pass' : 'fail' };
+        }
+        return st;
+      });
+    }
+    /** Checks a run's answers against the steps (hidden steps are skipped) and lists what failed. */
+    function procEvaluate(steps, answers) {
+      answers = answers && typeof answers === 'object' ? answers : {};
+      const shown = {}, result = {}, out = {}, failed = [];
+      steps.forEach(s => {
+        if (s.showIf && !(shown[s.showIf.step] && result[s.showIf.step] === s.showIf.when)) { shown[s.id] = false; return; }
+        shown[s.id] = true;
+        const a = answers[s.id] && typeof answers[s.id] === 'object' ? answers[s.id] : {}, note = clean(a.note, 300);
+        let v = a.v, res = 'pass';
+        if (s.type === 'passfail') {
+          if (v !== 'pass' && v !== 'fail') { if (s.required) throw new Error('Answer this step: ' + s.text); res = 'skip'; v = ''; }
+          else if (v === 'fail') { if (!note) throw new Error('Write a note for the failed step: ' + s.text); res = 'fail'; failed.push({ id: s.id, text: s.text, why: note }); }
+        } else if (s.type === 'check') {
+          v = v === true || v === 'true';
+          if (!v) { if (s.required) throw new Error('Tick this step: ' + s.text); res = 'skip'; }
+        } else if (s.type === 'number') {
+          const raw = String(v == null ? '' : v).trim();
+          if (raw === '') { if (s.required) throw new Error('Enter a value: ' + s.text); res = 'skip'; v = ''; }
+          else {
+            const n = numOf(raw);
+            if (n === null) throw new Error('Enter a number: ' + s.text);
+            v = n;
+            if ((s.min !== undefined && n < s.min) || (s.max !== undefined && n > s.max)) {
+              res = 'fail'; failed.push({ id: s.id, text: s.text, why: n + (s.unit ? ' ' + s.unit : '') + ' is outside ' + (s.min !== undefined ? s.min : '…') + ' – ' + (s.max !== undefined ? s.max : '…') });
+            }
+          }
+        } else {
+          v = clean(v, 500);
+          if (!v && s.required) throw new Error('Write an answer: ' + s.text);
+          if (!v) res = 'skip';
+        }
+        result[s.id] = res; out[s.id] = { v, note };
+      });
+      return { answers: out, failed, result, shown };
+    }
+    const procOut = r => ({ id: r.id, name: r.name, category: r.category || '', steps: r.steps || [], active: r.active !== false,
+      failAssignee: r.failAssignee || '', updated: r.updatedText || '' });
+    async function procedureList(user) {
+      const mgr = isManager(user);
+      const list = (await getDocs(collection(db, 'procedures'))).docs.map(d => procOut(d.data())).filter(p => mgr || p.active)
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      return { ok: true, procedures: list, canEdit: mgr };
+    }
+    async function procedureSave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change procedures');
+      f = f || {};
+      const name = clean(f.name, 80);
+      if (!name) throw new Error('Enter a procedure name');
+      const steps = cleanSteps(f.steps);
+      const fail = clean(f.failAssignee, 60);
+      if (fail && !(await assignableOne(fail))) throw new Error('Choose who gets the work order when a step fails');
+      const old = f.id ? await getDoc(ref('procedures', clean(f.id, 20))) : null;
+      if (f.id && !old.exists()) throw new Error('Procedure not found');
+      const data = { name, category: CATEGORIES.indexOf(f.category) >= 0 ? f.category : '', steps, active: !(f.active === false || f.active === 'false'),
+                     failAssignee: fail ? lc(fail) : '', updatedText: nowText(), ...stamp(user) };
+      if (old) {
+        const r = Object.assign({ id: old.id, createdBy: old.data().createdBy, created: old.data().created }, data);
+        const b = writeBatch(db); b.set(old.ref, r); await b.commit();
+        return { ok: true, procedure: procOut(r) };
+      }
+      const r = await runTransaction(db, async tx => {
+        const id = 'P-' + String(await nextNo(tx, 'procedures')).padStart(3, '0');
+        const r = Object.assign({ id, createdBy: user.username, created: nowText() }, data);
+        tx.set(ref('procedures', id), r);
+        return r;
+      });
+      return { ok: true, procedure: procOut(r) };
+    }
+    const runOut = r => ({ id: r.id, procedureId: r.procedureId, procedure: r.procedure, taskId: r.taskId, assetNo: r.assetNo, asset: r.asset,
+      by: r.by, name: r.name, at: r.at, failed: r.failed || 0, result: r.result, order: r.order || '' });
+    /** A completed procedure. Failed steps make one work order (and the managers hear about it). */
+    async function procedureRun(user, f) {
+      f = f || {};
+      const ps = await getDoc(ref('procedures', clean(f.procedureId, 20) || '-'));
+      if (!ps.exists() || ps.data().active === false) throw new Error('Procedure not found');
+      const pr = ps.data();
+      let t = null;
+      if (f.taskId) {
+        t = await findTask(f.taskId, user);
+        if (lc(t.assignee) !== lc(user.username) && !isManager(user)) throw new Error('This work order is assigned to someone else');
+        if (t.status === 'Done' || t.status === 'Cancelled') throw new Error('This work order is finished');
+        if (t.procedure && t.procedure !== pr.id) throw new Error('This work order uses another procedure');
+        if ((await getDoc(ref('taskRuns', t.id))).exists()) throw new Error('This procedure was already completed for this work order');
+      }
+      const no = clean(f.assetNo, 60) || (t ? t.equipmentNo : '');
+      const asset = no ? await assetByNo(no) : null;
+      const ev = procEvaluate(pr.steps || [], f.answers);
+      let pick = null;
+      if (ev.failed.length) {
+        const pool = await assignable();
+        pick = [pr.failAssignee, t ? t.assignee : '', user.username].filter(Boolean).map(lc)
+          .map(n => pool.filter(u => lc(u.username) === n)[0]).filter(Boolean)[0] || pool[0] || null;
+      }
+      const at = nowText();
+      const out = await runTransaction(db, async tx => {
+        // a transaction reads everything before it writes anything
+        if (t && (await tx.get(ref('taskRuns', t.id))).exists()) throw new Error('This procedure was already completed for this work order');
+        const rc = await tx.get(ref('counters', 'runs')), tc = pick ? await tx.get(ref('counters', 'tasks')) : null;
+        const rn = (rc.exists() ? rc.data().n : 0) + 1;
+        tx.set(ref('counters', 'runs'), { n: rn });
+        const id = 'RN-' + String(rn).padStart(4, '0');
+        let order = '';
+        if (pick) {
+          const tn = (tc.exists() ? tc.data().n : 0) + 1;
+          tx.set(ref('counters', 'tasks'), { n: tn });
+          order = 'T-' + String(tn).padStart(4, '0');
+          tx.set(ref('tasks', order), { id: order, created: at, createdBy: user.username, creatorName: user.name, assignee: pick.username, assigneeName: pick.name,
+            title: ('Failed check: ' + pr.name + (asset ? ' — ' + asset.name : '')).slice(0, 140),
+            details: ('Run ' + id + (t ? ' (work order ' + t.id + ')' : '') + ' found ' + ev.failed.length + ' problem(s):\n' + ev.failed.map(x => '- ' + x.text + ': ' + x.why).join('\n')).slice(0, 2000),
+            equipment: (asset ? asset.name : (t ? t.equipment : '')).slice(0, 120), priority: 'High', due: '', link: '', status: 'Open', started: '', done: '',
+            doneNote: '', donePhoto: '', equipmentNo: no, line: '', location: '', category: pr.category || '', needNote: false, needPhoto: false, approval: '',
+            approvalBy: '', hours: '', source: 'Procedure', assets: [], assetNos: [], needSignature: false, signed: false, signedName: '', procedure: '',
+            mentioned: [], limitId: '', runId: id, ...taskStamp(user) });
+        }
+        tx.set(ref('procedureRuns', id), { id, procedureId: pr.id, procedure: pr.name, taskId: t ? t.id : '', assetNo: no, asset: asset ? asset.name : (t ? t.equipment : ''),
+          by: user.username, name: user.name, at, answers: ev.answers, failed: ev.failed.length, result: ev.failed.length ? 'Failed' : 'Passed', order,
+          atServer: serverTimestamp() });
+        if (t) tx.set(ref('taskRuns', t.id), { run: id, by: user.username });
+        return { id, order };
+      });
+      if (ev.failed.length) {
+        const b = writeBatch(db);
+        if (out.order) addHistory(b, out.order, 'Created', user, 'Failed steps in ' + out.id);
+        (await allUsers()).filter(u => u.active && isManagerRole(u.role)).forEach(u => notify(b, user, u.username, { kind: 'procedureFail', id: out.id, title: pr.name, by: user.name }));
+        if (out.order) notify(b, user, pick.username, { kind: 'assigned', id: out.order, title: 'Failed check: ' + pr.name, priority: 'High', by: user.name });
+        await b.commit();
+      }
+      return { ok: true, run: out.id, failed: ev.failed.length, order: out.order, problems: ev.failed };
+    }
+    async function procedureRuns(user, f) {
+      f = f || {};
+      const col = collection(db, 'procedureRuns');
+      let rows = (await getDocs(isManager(user) ? col : query(col, where('by', '==', user.username)))).docs.map(d => d.data());
+      if (f.taskId) rows = rows.filter(r => r.taskId === String(f.taskId));
+      if (f.procedureId) rows = rows.filter(r => r.procedureId === String(f.procedureId));
+      if (f.assetNo) rows = rows.filter(r => r.assetNo === String(f.assetNo));
+      rows.sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.id).localeCompare(String(a.id)));
+      return { ok: true, runs: rows.slice(0, 100).map(runOut) };
+    }
+    /** Everything a printed audit sheet needs for one run: answers, the work order, its photo and signature. */
+    async function procedureAudit(user, f) {
+      const s = await getDoc(ref('procedureRuns', clean((f || {}).id, 20) || '-')).catch(() => null);
+      if (!s || !s.exists()) throw new Error(s ? 'Run not found' : 'You do not have permission to see this run');
+      const r = s.data();
+      if (!isManager(user) && lc(r.by) !== lc(user.username)) throw new Error('You do not have permission to see this run');
+      const ps = await getDoc(ref('procedures', r.procedureId));
+      const steps = ps.exists() ? ps.data().steps || [] : [], answers = r.answers || {};
+      const rows = steps.filter(st => answers[st.id] !== undefined).map(st => {
+        const a = answers[st.id], v = a.v;
+        const res = st.type === 'passfail' ? (v === 'pass' || v === 'fail' ? v : 'skip') : st.type === 'check' ? (v ? 'pass' : 'skip')
+          : st.type === 'number' ? (v === '' ? 'skip' : ((st.min !== undefined && v < st.min) || (st.max !== undefined && v > st.max) ? 'fail' : 'pass')) : (v ? 'pass' : 'skip');
+        return { text: st.text, type: st.type, unit: st.unit || '', answer: st.type === 'check' ? (v ? 'Done' : '') : v, note: a.note || '', result: res };
+      });
+      let task = null;
+      if (r.taskId) {
+        try {
+          const t = await findTask(r.taskId, user);
+          const sig = t.signed ? await getDoc(ref('signatures', t.id)).catch(() => null) : null;
+          task = { id: t.id, title: t.title, status: t.status, done: t.done, photo: t.donePhoto || '', signature: sig && sig.exists() ? sig.data().data : '',
+                   signedName: t.signedName || '', assignee: t.assigneeName };
+        } catch (err) { task = null; }
+      }
+      return { ok: true, run: runOut(r), steps: rows, task };
+    }
+
+    /* ---- purchase orders: requested → approved → ordered → (partly) received ---- */
+    const poOut = r => ({ id: r.id, created: r.created, by: r.by, name: r.name, vendorId: r.vendorId || '', vendor: r.vendor || '', lines: r.lines || [],
+      total: r.total || 0, status: r.status, note: r.note || '', decidedBy: r.decidedBy || '', decided: r.decided || '', decisionNote: r.decisionNote || '',
+      ordered: r.ordered || '', received: r.received || '' });
+    const poTotal = lines => round3(lines.reduce((s, l) => s + l.qty * (l.cost || 0), 0));
+    const poSummary = lines => lines.length + ' part' + (lines.length === 1 ? '' : 's');
+    async function poFind(id) {
+      const s = await getDoc(ref('purchaseOrders', clean(id, 20) || '-'));
+      if (!s.exists()) throw new Error('Purchase order not found');
+      return s.data();
+    }
+    async function poPut(user, r) {
+      const b = writeBatch(db);
+      b.set(ref('purchaseOrders', r.id), Object.assign({}, r, stamp(user)));
+      await b.commit();
+    }
+    async function poList(user) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to see purchase orders');
+      const open = s => (s === 'Requested' ? 0 : s === 'Approved' ? 1 : s === 'Ordered' || s === 'Partly received' ? 2 : 3);
+      const list = (await getDocs(collection(db, 'purchaseOrders'))).docs.map(d => poOut(d.data()))
+        .sort((a, b) => open(a.status) - open(b.status) || String(b.created).localeCompare(String(a.created)) || String(b.id).localeCompare(String(a.id)));
+      return { ok: true, orders: list.slice(0, 200), canDecide: isManager(user) };
+    }
+    async function poCreate(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to request parts');
+      f = f || {};
+      if (!Array.isArray(f.lines) || !f.lines.length) throw new Error('Add at least one part');
+      if (f.lines.length > 30) throw new Error('A purchase order can have up to 30 parts');
+      const seen = {}, lines = [];
+      for (const l0 of f.lines) {
+        const l = l0 || {};
+        const p = await partFind(l.kind, l.no);
+        if (seen[p.key]) throw new Error('Part ' + p.no + ' is listed twice');
+        seen[p.key] = true;
+        const st = stockOut(await stockOf(p.kind, p.no));
+        lines.push({ kind: p.kind, no: p.no, name: p.name, qty: qtyOf(l.qty), cost: l.cost === undefined || String(l.cost).trim() === '' ? (st.cost || 0) : cleanCost(l.cost), got: 0 });
+      }
+      let vendor = null;
+      if (f.vendorId) { const v = await getDoc(ref('vendors', clean(f.vendorId, 20))); if (!v.exists()) throw new Error('Supplier not found'); vendor = v.data(); }
+      const r = await runTransaction(db, async tx => {
+        const id = 'PO-' + String(await nextNo(tx, 'purchaseOrders')).padStart(4, '0');
+        const r = { id, created: nowText(), by: user.username, name: user.name, vendorId: vendor ? vendor.id : '', vendor: vendor ? vendor.name : '',
+          lines, total: poTotal(lines), status: 'Requested', note: clean(f.note, 300), decidedBy: '', decided: '', decisionNote: '', ordered: '', received: '' };
+        tx.set(ref('purchaseOrders', id), Object.assign({}, r, stamp(user)));
+        return r;
+      });
+      const b = writeBatch(db);
+      (await allUsers()).filter(u => u.active && isManagerRole(u.role))
+        .forEach(u => notify(b, user, u.username, { kind: 'po', id: r.id, title: poSummary(lines) + (r.vendor ? ' · ' + r.vendor : ''), by: user.name }));
+      await b.commit();
+      return { ok: true, id: r.id, order: poOut(r) };
+    }
+    async function poDecide(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can approve purchase orders');
+      f = f || {};
+      const r = await poFind(f.id);
+      if (r.status !== 'Requested') throw new Error('This purchase order was already answered');
+      if (f.decision === 'approve') r.status = 'Approved';
+      else if (f.decision === 'reject') {
+        const note = clean(f.note, 300);
+        if (!note) throw new Error('Write the reason for rejecting');
+        r.status = 'Rejected'; r.decisionNote = note;
+      } else throw new Error('Choose approve or reject');
+      r.decidedBy = user.username; r.decided = nowText();
+      await poPut(user, r);
+      const b = writeBatch(db);
+      notify(b, user, r.by, { kind: 'poDecision', id: r.id, title: poSummary(r.lines || []), status: r.status, by: user.name });
+      await b.commit();
+      return { ok: true, order: poOut(r) };
+    }
+    async function poOrder(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to change purchase orders');
+      const r = await poFind((f || {}).id);
+      if (r.status !== 'Approved') throw new Error('Only an approved purchase order can be marked as ordered');
+      r.status = 'Ordered'; r.ordered = nowText();
+      await poPut(user, r);
+      return { ok: true, order: poOut(r) };
+    }
+    async function poReceive(user, f) {
+      if (!canUseParts(user)) throw new Error('You do not have permission to receive parts');
+      f = f || {};
+      const r = await poFind(f.id);
+      if (r.status !== 'Ordered' && r.status !== 'Partly received') throw new Error('This purchase order is not waiting for delivery');
+      const lines = r.lines || [];
+      const take = Array.isArray(f.lines) && f.lines.length ? f.lines.map(x => ({ i: Number(x && x.index), q: qtyOf(x && x.qty, 'Received quantity') }))
+        : lines.map((l, i) => ({ i, q: round3(l.qty - l.got) })).filter(x => x.q > 0);
+      if (!take.length) throw new Error('Nothing left to receive');
+      for (const x of take) {
+        const l = lines[x.i];
+        if (!l) throw new Error('Line not found');
+        if (x.q > round3(l.qty - l.got)) throw new Error(l.no + ': only ' + round3(l.qty - l.got) + ' still expected');
+        await partFind(l.kind, l.no);   // stop before anything changes if a part was deleted
+      }
+      for (const x of take) {
+        const l = lines[x.i];
+        await partReceive(user, { kind: l.kind, no: l.no, qty: x.q, cost: l.cost, note: 'PO ' + r.id });
+        l.got = round3(l.got + x.q);
+      }
+      const all = lines.every(l => l.got >= l.qty);
+      r.lines = lines; r.status = all ? 'Received' : 'Partly received';
+      if (all) r.received = nowText();
+      await poPut(user, r);
+      return { ok: true, order: poOut(r) };
+    }
+    async function poCancel(user, f) {
+      const r = await poFind((f || {}).id);
+      if (['Received', 'Rejected', 'Cancelled'].indexOf(r.status) >= 0) throw new Error('This purchase order is already closed');
+      if ((r.lines || []).some(l => l.got > 0)) throw new Error('Some parts were already received — it cannot be cancelled');
+      if (!(isManager(user) || (r.status === 'Requested' && lc(r.by) === lc(user.username)))) throw new Error('You do not have permission to cancel this purchase order');
+      r.status = 'Cancelled'; r.decidedBy = user.username; r.decided = nowText(); r.decisionNote = clean((f || {}).note, 300);
+      await poPut(user, r);
+      return { ok: true, order: poOut(r) };
+    }
+
+    /* ---- schedule: shifts, time off, workload, job time estimates ---- */
+    const weekdayOf = iso => isoNoon(iso).getUTCDay();
+    const availOf = (username, rows) => {
+      const r = rows[lc(username)];
+      return { days: r ? (r.workDays || []).filter(n => n >= 0 && n <= 6) : DEFAULT_WORK_DAYS, hours: r && r.hours !== '' && r.hours != null ? Number(r.hours) : 8 };
+    };
+    async function availRows() { const m = {}; (await getDocs(collection(db, 'availability'))).docs.forEach(d => { m[d.id] = d.data(); }); return m; }
+    async function offRows() { return (await getDocs(collection(db, 'timeOff'))).docs.map(d => d.data()); }
+    function dayStatus(username, iso, av, offs) {
+      const o = offs.filter(x => lc(x.username) === lc(username) && x.from <= iso && x.to >= iso)[0];
+      if (o) return { status: 'off', reason: o.type };
+      if (av.days.indexOf(weekdayOf(iso)) < 0) return { status: 'rest', reason: 'Day off' };
+      return { status: 'work', reason: '' };
+    }
+    /** "Tom is not working on 2026-12-04 (Leave)" when a job is due on someone's day off. */
+    async function offWarning(username, iso) {
+      if (!iso) return '';
+      const s = dayStatus(username, iso, availOf(username, await availRows()), await offRows());
+      if (s.status === 'work') return '';
+      const u = (await getDoc(ref('users', lc(username)))).data();
+      return (u ? u.name : username) + ' is not working on ' + iso + ' (' + s.reason + ')';
+    }
+    async function availabilitySave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change shifts');
+      f = f || {};
+      const who = await assignableOne(f.username);
+      if (!who) throw new Error('Choose a person');
+      const days = (Array.isArray(f.workDays) ? f.workDays : []).map(Number).filter((n, i, a) => n >= 0 && n <= 6 && Math.floor(n) === n && a.indexOf(n) === i).sort();
+      const hours = Number(f.hours);
+      if (!isFinite(hours) || hours < 0 || hours > 24) throw new Error('Hours per day must be between 0 and 24');
+      const b = writeBatch(db);
+      b.set(ref('availability', who.username), { username: who.username, workDays: days, hours, ...stamp(user) });
+      await b.commit();
+      return { ok: true };
+    }
+    async function timeOffAdd(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can record time off');
+      f = f || {};
+      const who = await assignableOne(f.username);
+      if (!who) throw new Error('Choose a person');
+      const from = cleanDate(f.from), to = cleanDate(f.to || f.from);
+      if (!from || !to) throw new Error('Choose the dates');
+      if (to < from) throw new Error('The end date is before the start date');
+      if (Math.round((isoNoon(to) - isoNoon(from)) / 864e5) > 366) throw new Error('Time off can be up to a year');
+      const id = await runTransaction(db, async tx => {
+        const id = 'O-' + String(await nextNo(tx, 'timeOff')).padStart(3, '0');
+        tx.set(ref('timeOff', id), { id, username: who.username, name: who.name, from, to, type: OFF_TYPES.indexOf(f.type) >= 0 ? f.type : 'Leave',
+          note: clean(f.note, 200), by: user.username, created: nowText(), ...stamp(user) });
+        return id;
+      });
+      const clashes = (await getDocs(query(collection(db, 'tasks'), where('assignee', '==', who.username)))).docs.map(d => d.data())
+        .filter(t => (t.status === 'Open' || t.status === 'In progress') && t.due >= from && t.due <= to).map(t => t.id).sort();
+      return { ok: true, id, clashes };
+    }
+    async function timeOffDelete(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can record time off');
+      const r = ref('timeOff', clean((f || {}).id, 20) || '-');
+      if (!(await getDoc(r)).exists()) throw new Error('Time off not found');
+      const b = writeBatch(db); b.delete(r); await b.commit();
+      return { ok: true };
+    }
+    async function availabilityList(user) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see shifts');
+      const av = await availRows(), today = todayIso(now());
+      return { ok: true,
+        people: (await assignable()).map(u => { const a = availOf(u.username, av); return { username: u.username, name: u.name, role: u.role, workDays: a.days, hours: a.hours }; }),
+        timeOff: (await offRows()).filter(r => r.to >= today).sort((a, b) => a.from.localeCompare(b.from))
+          .map(r => ({ id: r.id, username: r.username, name: r.name, from: r.from, to: r.to, type: r.type, note: r.note })) };
+    }
+    /** Typical hours for a job like this one, from finished work orders: same machine and title, then machine, title, category. */
+    function estimateFor(t, done) {
+      const hrs = r => Number(r.hours);
+      const good = r => r.status === 'Done' && r.hours !== '' && isFinite(hrs(r)) && hrs(r) > 0 && r.id !== t.id;
+      const pools = [
+        ['same machine and job', r => t.equipmentNo && r.equipmentNo === t.equipmentNo && lc(r.title) === lc(t.title)],
+        ['same machine', r => t.equipmentNo && r.equipmentNo === t.equipmentNo],
+        ['same job', r => t.title && lc(r.title) === lc(t.title)],
+        ['same category', r => t.category && r.category === t.category]
+      ];
+      for (const [basis, match] of pools) {
+        const m = done.filter(r => good(r) && match(r));
+        if (m.length) return { hours: Math.round(m.reduce((s, r) => s + hrs(r), 0) / m.length * 4) / 4, n: m.length, basis };
+      }
+      return { hours: null, n: 0, basis: '' };
+    }
+    /** Finished work orders this person may read (a supervisor: all; someone with the tasks right: the ones they made). */
+    async function doneTasks(user) {
+      const q = isManager(user) ? collection(db, 'tasks') : query(collection(db, 'tasks'), where('createdBy', '==', user.username));
+      return (await getDocs(q)).docs.map(d => d.data()).filter(t => t.status === 'Done');
+    }
+    async function estimate(user, f) {
+      if (!user.perms.tasks) throw new Error('You do not have permission to create tasks');
+      f = f || {};
+      const e = estimateFor({ id: '', equipmentNo: clean(f.equipmentNo, 60), title: clean(f.title, 140), category: clean(f.category, 40) }, await doneTasks(user));
+      return Object.assign({ ok: true }, e);
+    }
+    async function schedule(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see the schedule');
+      f = f || {};
+      const today = todayIso(now()), from = cleanDate(f.from) || addDays(today, -weekdayOf(today));
+      const days = []; for (let i = 0; i < 7; i++) days.push(addDays(from, i));
+      const all = (await getDocs(collection(db, 'tasks'))).docs.map(d => d.data());
+      const done = all.filter(t => t.status === 'Done'), open = all.filter(t => t.status === 'Open' || t.status === 'In progress');
+      const av = await availRows(), offs = await offRows();
+      const est = {}; open.forEach(t => { est[t.id] = estimateFor(t, done); });
+      const card = t => ({ id: t.id, title: t.title, priority: t.priority || 'Normal', status: t.status, equipment: t.equipment, hours: est[t.id].hours,
+                           basis: est[t.id].basis, due: t.due, assignee: t.assignee });
+      const people = (await assignable()).map(u => {
+        const a = availOf(u.username, av), mine = open.filter(t => lc(t.assignee) === lc(u.username));
+        const cells = days.map(d => {
+          const s = dayStatus(u.username, d, a, offs), here = mine.filter(t => t.due === d);
+          return { date: d, status: s.status, reason: s.reason, capacity: s.status === 'work' ? a.hours : 0,
+                   load: round3(here.reduce((n, t) => n + (est[t.id].hours || 1), 0)), tasks: here.map(card) };
+        });
+        return { username: u.username, name: u.name, role: u.role, hours: a.hours, cells,
+          overdue: mine.filter(t => t.due && t.due < today).map(card), unscheduled: mine.filter(t => !t.due).map(card),
+          later: mine.filter(t => t.due > days[6]).length };
+      });
+      return { ok: true, from, days, today, people };
+    }
+    async function scheduleMove(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change the schedule');
+      f = f || {};
+      const t = await findTask(f.id, user);
+      if (t.status !== 'Open' && t.status !== 'In progress') throw new Error('Only open work orders can be moved');
+      const due = f.due === '' ? '' : cleanDate(f.due);
+      if (f.due !== '' && !due) throw new Error('Choose a date');
+      const who = f.assignee || t.assignee;
+      if (due) {
+        const s = dayStatus(who, due, availOf(who, await availRows()), await offRows());
+        if (s.status !== 'work' && !f.force) return { ok: false, conflict: true, reason: s.reason, error: await offWarning(who, due) };
+      }
+      const out = await taskEdit(user, { id: t.id, due, assignee: lc(who) !== lc(t.assignee) ? who : undefined });
+      return { ok: true, task: out.task, warning: due ? await offWarning(who, due) : '' };
+    }
+
     /* ---------- one-time import of the basics (file made by export.gs) ---------- */
 
     /** Users (with their current PINs), equipment, spare parts and photos. Safe to run again:
@@ -1688,7 +2398,8 @@
       spares: b => withUser(async u => {
         if (!canSeeSpares(u)) throw new Error('You do not have access to spare parts');
         const all = !!b.all && canEditSpares(u);
-        return { ok: true, spares: await sparesList(all), stock: {}, low: [], vendors: [] };
+        const spares = await sparesList(all);
+        return Object.assign({ ok: true, spares }, await stockBundle(u, spares));
       }),
       spareSave: b => withUser(u => spareSave(u, b.item)),
       spareStatus: b => withUser(u => spareStatus(u, b.kind, b.row, b.status)),
@@ -1733,6 +2444,34 @@
       assetCard: b => withUser(u => assetCard(u, b.no)),
       limits: () => withUser(u => limitsList(u)),
       limitSave: b => withUser(u => limitSave(u, b.limit)),
+      // phase 4: stock, vendors, purchase orders, procedures, schedule
+      partInfo: b => withUser(u => partInfo(u, b.kind, b.no)),
+      partUse: b => withUser(u => partUse(u, b.part)),
+      partReceive: b => withUser(u => partReceive(u, b.part)),
+      partCount: b => withUser(u => partCount(u, b.part)),
+      partDetails: b => withUser(u => partDetails(u, b.part)),
+      partsLookup: b => withUser(u => partsLookup(u, b.q)),
+      taskParts: b => withUser(u => taskParts(u, b.id)),
+      vendors: () => withUser(u => vendorsList(u)),
+      vendorSave: b => withUser(u => vendorSave(u, b.vendor)),
+      procedures: () => withUser(u => procedureList(u)),
+      procedureSave: b => withUser(u => procedureSave(u, b.procedure)),
+      procedureRun: b => withUser(u => procedureRun(u, b)),
+      procedureRuns: b => withUser(u => procedureRuns(u, b)),
+      procedureAudit: b => withUser(u => procedureAudit(u, b)),
+      poList: () => withUser(u => poList(u)),
+      poCreate: b => withUser(u => poCreate(u, b.po)),
+      poDecide: b => withUser(u => poDecide(u, b)),
+      poOrder: b => withUser(u => poOrder(u, b)),
+      poReceive: b => withUser(u => poReceive(u, b)),
+      poCancel: b => withUser(u => poCancel(u, b)),
+      availability: () => withUser(u => availabilityList(u)),
+      availabilitySave: b => withUser(u => availabilitySave(u, b.availability)),
+      timeOffAdd: b => withUser(u => timeOffAdd(u, b.timeOff)),
+      timeOffDelete: b => withUser(u => timeOffDelete(u, b)),
+      estimate: b => withUser(u => estimate(u, b)),
+      schedule: b => withUser(u => schedule(u, b)),
+      scheduleMove: b => withUser(u => scheduleMove(u, b)),
       /** Many queued changes from a phone in one go; each gets its own answer (as syncOps in Code.gs). */
       sync: b => withUser(async u => {
         if (!Array.isArray(b.ops)) throw new Error('No changes sent');
