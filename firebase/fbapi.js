@@ -35,6 +35,10 @@
   const DOWNTIME_TYPES = ['Unplanned', 'Planned'];
   const DEFAULT_CAUSES = ['Mechanical wear', 'Electrical fault', 'Operator error', 'Lack of lubrication', 'Material jam', 'Power loss',
                           'Sensor fault', 'Planned maintenance', 'Other'];
+  const PM_SOURCES = ['Repeat', 'Meter', 'Limit'];
+  const DEFAULT_DUE_DAYS = 7;
+  const REPORT_MAX_DAYS = 366;
+  const PERIOD_STEPS = { Weekly: { days: 7 }, Monthly: { months: 1 }, Quarterly: { months: 3 }, 'Semi-annual': { months: 6 }, Yearly: { months: 12 } };
   const STEP_TYPES = ['passfail', 'check', 'number', 'text'];
   const OFF_TYPES = ['Leave', 'Sick', 'Off shift', 'Training'];
   const DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4];   // Sunday to Thursday
@@ -105,7 +109,29 @@
     const v = t => (p.filter(x => x.type === t)[0] || {}).value;
     return v('weekday') + ' ' + v('day') + ' ' + v('month') + ' ' + v('year');
   }
+  /** The day a period rule falls due again (31 Jan + 1 month = 28/29 Feb, not 3 Mar). */
+  function addPeriod(day, p) {
+    const [y, m, d] = day.split('-').map(Number);
+    if (p.days) return new Date(Date.UTC(y, m - 1, d + p.days)).toISOString().slice(0, 10);
+    const mm = m - 1 + p.months, last = new Date(Date.UTC(y, mm + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(y, mm, Math.min(d, last))).toISOString().slice(0, 10);
+  }
+  const periodOf = label => PERIOD_STEPS[label] || PERIOD_STEPS[(AUTO_PERIODS.filter(p => p.key === label)[0] || {}).label] || null;
+  /** An equipment automation rule ("Amp Rec | Monthly | tech1, tech2" or "Vibration Rec | 500 h | tech1"). Null when unclear. */
+  function parseAuto(s) {
+    const parts = String(s || '').split('|').map(x => x.trim());
+    if (parts.length < 3 || AUTO_READINGS.indexOf(parts[0]) < 0) return null;
+    const people = parts.slice(2).join('|').split(',').map(x => x.trim()).filter(Boolean);
+    const h = parts[1].match(/^(\d+) h$/);
+    if (h && Number(h[1]) >= 1) return { reading: parts[0], basis: 'hours', hours: Number(h[1]), label: parts[1], people };
+    const p = PERIOD_STEPS[parts[1]];
+    return p ? { reading: parts[0], basis: 'period', period: p, label: parts[1], people } : null;
+  }
   const stampMs = s => Date.parse(String(s).replace(' ', 'T') + ':00Z');
+  /** Riyadh "yyyy-MM-dd HH:mm" to real milliseconds (UTC+3). */
+  const realMs = s => { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4] - 3, +m[5]) : NaN; };
+  const avg = a => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length * 10) / 10 : null);
+  const round2 = x => Math.round(x * 100) / 100;
   const minutesBetween = (a, b) => { const d = Math.round((stampMs(b) - stampMs(a)) / 60000); return isFinite(d) && d > 0 ? d : 0; };
   const numOf = v => { const s = String(v == null ? '' : v).trim().replace(',', '.'); return s !== '' && isFinite(Number(s)) ? Number(s) : null; };
   /** Promise with a time limit: some steps (a numbered work order) need the server; offline they give up instead of hanging. */
@@ -2206,6 +2232,584 @@
       return { ok: true, task: out.task, warning: due ? await offWarning(who, due) : '' };
     }
 
+    /* ================= phase 5: repeating tasks, daily run, PM, dashboard, reports, cost ================= */
+
+    /** A full work order made by the app itself (repeat, reading schedule, check sweep). The person whose phone runs it is
+     *  the creator, as the rules want; "Automation" is the name shown. */
+    function blankTask(user, f) {
+      return Object.assign({ created: nowText(), createdBy: user.username, creatorName: 'Automation', assignee: '', assigneeName: '', title: '', details: '',
+        equipment: '', priority: 'Normal', due: '', link: '', status: 'Open', started: '', done: '', doneNote: '', donePhoto: '', equipmentNo: '', line: '',
+        location: '', category: '', needNote: false, needPhoto: false, approval: '', approvalBy: '', hours: '', source: '', assets: [], assetNos: [],
+        needSignature: false, signed: false, signedName: '', procedure: '', mentioned: [], limitId: '' }, f, taskStamp(user));
+    }
+    async function makeTask(user, t, note, byName) {
+      const id = await runTransaction(db, async tx => {
+        const id = 'T-' + String(await nextNo(tx, 'tasks')).padStart(4, '0');
+        tx.set(ref('tasks', id), Object.assign(t, { id }));
+        return id;
+      });
+      const b = writeBatch(db);
+      addHistory(b, id, 'Created', user, note);
+      notify(b, user, t.assignee, { kind: 'assigned', id, title: t.title, equipment: equipLabel(t), priority: t.priority, by: byName || 'Automation' });
+      await b.commit();
+      return t;
+    }
+    const dueAfter = (day, days) => (days ? addDays(day, days) : day);
+    const isOpen = t => t && (t.status === 'Open' || t.status === 'In progress');
+    async function tasksById() { const m = {}; (await getDocs(collection(db, 'tasks'))).docs.forEach(d => { m[d.id] = d.data(); }); return m; }
+
+    /* ---- repeating tasks: any task can repeat by period or running hours (supervisor only) ---- */
+    const repeatLabel = r => (r.repeat === 'Hours' ? r.hours + ' h' : r.period);
+    function ruleOut(r, users, open) {
+      const names = (r.assignees || []).map(un => { const u = users.filter(x => x.username === un)[0]; return u ? u.name : un; });
+      return { id: r.id, title: r.title, details: r.details, priority: r.priority, link: r.link, equipment: r.equipment, equipmentNo: r.equipmentNo,
+               line: r.line, location: r.location, repeat: repeatLabel(r), repeatKind: r.repeat, active: r.active === true, started: r.started,
+               assignees: names, openCount: open.length, created: r.created, createdBy: r.createdBy };
+    }
+    const openOf = (r, byId) => (r.openTasks || []).filter(id => isOpen(byId[id]));
+    function ruleTaskFields(r, who, due) {
+      return { assignee: who.username, assigneeName: who.name, title: r.title, details: r.details || '', equipment: r.equipment || '',
+               priority: PRIORITIES.indexOf(r.priority) >= 0 ? r.priority : 'Normal', due, link: r.link || '', equipmentNo: r.equipmentNo || '',
+               line: r.line || '', location: r.location || '', source: r.repeat === 'Hours' ? 'Meter' : 'Repeat' };
+    }
+    async function taskRuleCreate(user, f, a) {
+      if (!isManager(user)) throw new Error('Only a supervisor can repeat a task');
+      f = f || {}; a = a || {};
+      const title = clean(f.title, 140);
+      if (!title) throw new Error('Enter a task title');
+      const today = todayIso(now());
+      const r = { title, details: String(f.details || '').slice(0, 2000), priority: PRIORITIES.indexOf(f.priority) >= 0 ? f.priority : 'Normal',
+        equipment: clean(f.equipment, 120), equipmentNo: clean(f.equipmentNo, 60), line: clean(f.line, 60), location: clean(f.location, 60),
+        link: TASK_LINKS.indexOf(f.link || '') >= 0 ? (f.link || '') : '', active: true, started: today, created: nowText(), createdBy: user.username };
+      if (a.basis === 'hours') {
+        const h = Math.round(Number(a.hours));
+        if (!(h >= 1 && h <= 100000)) throw new Error('Enter the running hours between 1 and 100000');
+        if (!r.equipmentNo) throw new Error('Choose the equipment for hour-based repeats');
+        Object.assign(r, { repeat: 'Hours', hours: h, period: '' });
+      } else {
+        const p = AUTO_PERIODS.filter(x => x.key === a.period || x.label === a.period)[0];
+        if (!p) throw new Error('Choose how often the task repeats');
+        Object.assign(r, { repeat: 'Period', period: p.label, hours: '' });
+      }
+      const people = [];
+      for (const n of [].concat(a.assignees || [])) {
+        const who = await assignableOne(n);
+        if (!who) throw new Error('Choose who does the task');
+        if (!people.some(p => p.username === who.username)) people.push(who);
+      }
+      if (!people.length) throw new Error('Choose at least one person');
+      const due = cleanDate(f.due);
+      r.dueDays = due ? Math.max(0, Math.round((isoNoon(due) - isoNoon(today)) / 864e5)) : DEFAULT_DUE_DAYS;
+      r.assignees = people.map(p => p.username);
+      const hNow = r.repeat === 'Hours' ? await latestHourMeter(r.equipmentNo) : null;
+      r.hoursAtStart = hNow === null ? '' : hNow;
+      const id = await runTransaction(db, async tx => {
+        const id = 'R-' + String(await nextNo(tx, 'rules')).padStart(4, '0');
+        tx.set(ref('taskRules', id), Object.assign({ id, openTasks: [] }, r, stamp(user)));
+        return id;
+      });
+      r.id = id;
+      const made = [];
+      for (const who of people) made.push(await makeTask(user, blankTask(user, Object.assign(ruleTaskFields(r, who, due || dueAfter(today, r.dueDays)), { creatorName: user.name })),
+        'Repeat set: ' + repeatLabel(r) + ' (' + id + ')', user.name));
+      r.openTasks = made.map(t => t.id);
+      const b = writeBatch(db);
+      b.update(ref('taskRules', id), { openTasks: r.openTasks });
+      await b.commit();
+      return { ok: true, rule: ruleOut(r, await allUsers(), r.openTasks), tasks: made.map(taskOut) };
+    }
+    async function taskRulesList(user) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see repeating tasks');
+      const users = await allUsers(), byId = await tasksById();
+      const list = (await getDocs(collection(db, 'taskRules'))).docs.map(d => d.data()).sort((a, b) => String(b.id).localeCompare(String(a.id)));
+      return { ok: true, rules: list.map(r => ruleOut(r, users, openOf(r, byId))) };
+    }
+    async function taskRuleStatus(user, id, active) {
+      if (!isManager(user)) throw new Error('Only a supervisor can stop or resume a repeat');
+      const s = await getDoc(ref('taskRules', clean(id, 20) || '-'));
+      if (!s.exists()) throw new Error('Repeat not found');
+      const r = s.data();
+      if (active) {
+        r.active = true; r.started = todayIso(now());
+        const h = r.repeat === 'Hours' ? await latestHourMeter(r.equipmentNo) : null;
+        r.hoursAtStart = h === null ? '' : h;
+      } else r.active = false;
+      const b = writeBatch(db);
+      b.set(s.ref, Object.assign({}, r, stamp(user)));
+      await b.commit();
+      return { ok: true, rule: ruleOut(r, await allUsers(), openOf(r, await tasksById())) };
+    }
+    /** Is a repeat (or an equipment reading schedule) due today? Updates the counting start for hour meters. */
+    async function dueNow(r, today) {
+      if (r.repeat === 'Period' || r.basis === 'period') {
+        const p = r.periodStep || periodOf(r.period);
+        return { due: !r.started || today >= addPeriod(r.started, p), hours: null };
+      }
+      const hours = await latestHourMeter(r.equipmentNo);
+      if (hours === null) return { due: false, hours };
+      if (r.hoursAtStart === '' || r.hoursAtStart == null || hours < Number(r.hoursAtStart)) { r.hoursAtStart = hours; r.started = today; return { due: false, hours }; }
+      return { due: hours - Number(r.hoursAtStart) >= Number(r.hours), hours };
+    }
+
+    /** The daily run. Spark has no scheduled jobs, so the first supervisor / manager phone that opens the app each day
+     *  does it; meta/cycle makes sure it happens once a day. `force` runs it again (a supervisor's button). */
+    async function dailyCycle(user, force) {
+      if (!isManager(user)) throw new Error('Only a supervisor can run the daily jobs');
+      const today = todayIso(now());
+      const claimed = await runTransaction(db, async tx => {
+        const c = await tx.get(ref('meta', 'cycle'));
+        if (!force && c.exists() && c.data().day === today) return false;
+        tx.set(ref('meta', 'cycle'), { day: today, by: user.username, at: serverTimestamp() });
+        return true;
+      });
+      if (!claimed) return { ok: true, skipped: true, day: today };
+      const created = [], errors = [];
+      const users = (await allUsers()).filter(u => u.active);
+      const byId = await tasksById();
+      // 1) reading schedules set on equipment ("Automation task")
+      const eqs = (await equipmentList(false)).filter(e => parseAuto(e.auto));
+      const logs = {};
+      (await getDocs(collection(db, 'autoLog'))).docs.forEach(d => { logs[d.id] = d.data(); });
+      for (const eq of eqs) {
+        try {
+          const rule = parseAuto(eq.auto), key = safeKey(equipmentKey(eq.no, eq.name) + ' ' + rule.reading);
+          const log = Object.assign({ key, rule: '', started: '', hoursAtStart: '', openTasks: [] }, logs[key] || {});
+          if (log.rule !== eq.auto) Object.assign(log, { rule: eq.auto, started: '', hoursAtStart: '' });   // a changed rule starts again
+          log.equipment = eq.name; log.equipmentNo = eq.no; log.reading = rule.reading;
+          log.openTasks = (log.openTasks || []).filter(id => isOpen(byId[id]));
+          const d = await dueNow({ basis: rule.basis, periodStep: rule.period, started: log.started, equipmentNo: eq.no, hours: rule.hours, hoursAtStart: log.hoursAtStart }, today)
+            .then(x => { if (rule.basis === 'hours' && x.hours !== null && (log.hoursAtStart === '' || x.hours < Number(log.hoursAtStart))) { log.hoursAtStart = x.hours; log.started = today; } return x; });
+          if (d.due && !log.openTasks.length) {
+            const ids = [];
+            for (const name of rule.people) {
+              const who = users.filter(u => lc(u.username) === lc(name) && ASSIGNABLE_ROLES.indexOf(u.role) >= 0)[0];
+              if (!who) continue;
+              const t = await makeTask(user, blankTask(user, { assignee: who.username, assigneeName: who.name, title: rule.reading + ' reading: ' + eq.name,
+                details: 'Scheduled automatically (' + rule.label + '). Record the reading in the ' + rule.reading + ' page.', equipment: eq.name,
+                due: addDays(today, 7), link: rule.reading, equipmentNo: eq.no || '', line: eq.line || '', location: eq.loc || '',
+                source: rule.basis === 'hours' ? 'Meter' : 'Repeat' }), 'Scheduled: ' + rule.label);
+              ids.push(t.id);
+            }
+            if (ids.length) { log.openTasks = ids; log.started = today; if (rule.basis === 'hours') log.hoursAtStart = d.hours; created.push(...ids); }
+          }
+          const b = writeBatch(db);
+          b.set(ref('autoLog', key), Object.assign(log, stamp(user)));
+          await b.commit();
+        } catch (err) { errors.push(eq.name + ': ' + friendly(err)); }
+      }
+      // 2) repeating tasks
+      for (const d0 of (await getDocs(collection(db, 'taskRules'))).docs) {
+        const r = d0.data();
+        if (r.active !== true) continue;
+        try {
+          r.openTasks = openOf(r, byId);
+          const d = await dueNow(r, today);
+          if (d.due && !r.openTasks.length) {
+            const ids = [];
+            for (const name of r.assignees || []) {
+              const who = users.filter(u => u.username === name && ASSIGNABLE_ROLES.indexOf(u.role) >= 0)[0];
+              if (who) ids.push((await makeTask(user, blankTask(user, ruleTaskFields(r, who, dueAfter(today, Number(r.dueDays) || 0))), 'Repeat: ' + repeatLabel(r) + ' (' + r.id + ')')).id);
+            }
+            if (ids.length) { r.openTasks = ids; r.started = today; if (r.repeat === 'Hours') r.hoursAtStart = d.hours; created.push(...ids); }
+          }
+          const b = writeBatch(db);
+          b.set(d0.ref, Object.assign({}, r, stamp(user)));
+          await b.commit();
+        } catch (err) { errors.push(r.title + ': ' + friendly(err)); }
+      }
+      // 3) reminders: one message per job per day to the person who has it, due today or late
+      let reminded = 0;
+      try {
+        const all = await tasksById();
+        for (const id of Object.keys(all)) {
+          const t = all[id];
+          if (!isOpen(t) || !t.due || t.due > today || t.reminded === today) continue;
+          const b = writeBatch(db);
+          b.set(ref('tasks', id), Object.assign({}, t, { reminded: today }, taskStamp(user)));
+          notify(b, user, t.assignee, { kind: 'reminder', id, title: t.title, status: t.due < today ? 'overdue' : 'due' });
+          await b.commit();
+          reminded++;
+        }
+      } catch (err) { errors.push('reminders: ' + friendly(err)); }
+      // 4) catch up: daily checks with a fault that got no work order (saved offline)
+      let faults = 0;
+      try {
+        for (const d of (await getDocs(collection(db, 'checks'))).docs) {
+          const c = d.data();
+          if (!c.faults || c.faultTask || c.iso < addDays(today, -7)) continue;
+          const boss = users.filter(u => u.role === 'Supervisor')[0] || users.filter(u => isManagerRole(u.role))[0];
+          if (!boss) break;
+          const t = await makeTask(user, blankTask(user, { assignee: boss.username, assigneeName: boss.name, title: ('Fault: ' + c.type + ' ' + c.unit + ' · ' + c.iso).slice(0, 140),
+            details: (c.faults.slice(0, 1950) + '\n(Found by ' + c.operator + ')').slice(0, 2000), equipment: c.unit, priority: 'High', due: addDays(today, 1),
+            link: TASK_LINKS.indexOf(c.type) >= 0 ? c.type : '', category: 'Other', source: 'Check' }), 'Failed check ' + c.type + ' ' + c.unit);
+          const b = writeBatch(db);
+          b.update(d.ref, { faultTask: t.id });
+          await b.commit();
+          created.push(t.id); faults++;
+        }
+      } catch (err) { errors.push('check faults: ' + friendly(err)); }
+      // 5) catch up: the newest reading of a limited row outside its limit, with no open work order
+      try {
+        for (const lim of (await limitRows()).filter(l => l.active === true)) {
+          const day = (await getDocs(query(collection(db, 'readings'), where('page', '==', lim.page), where('iso', '>=', addDays(today, -7)))))
+            .docs.map(d => d.data()).filter(x => numOf((x.values || {})[String(lim.row)]) !== null).sort((a, b) => b.iso.localeCompare(a.iso))[0];
+          if (!day) continue;
+          const id = await limitCheck(user, lim.page, lim.row, numOf(day.values[String(lim.row)]), day.iso);
+          if (id && !byId[id]) created.push(id);
+        }
+      } catch (err) { errors.push('limits: ' + friendly(err)); }
+      // 6) low stock
+      let lowStock = 0;
+      try {
+        const sp = await sparesList(false);
+        for (const kind of ['electrical', 'mechanical']) {
+          for (const p of sp[kind]) {
+            const pf = await partFind(kind, p.no).catch(() => null);
+            if (!pf) continue;
+            const st = await stockOf(kind, p.no);
+            const was = !!(st && st.alerted);
+            await lowStockCheck(user, pf, pf.onHand);
+            const now2 = await stockOf(kind, p.no);
+            if (!was && now2 && now2.alerted) lowStock++;
+          }
+        }
+      } catch (err) { errors.push('low stock: ' + friendly(err)); }
+      return { ok: !errors.length, day: today, rules: eqs.length, created, errors, reminded, faults, lowStock, weeklyReports: 0 };
+    }
+
+    /* ---- preventive maintenance: calendar and compliance (work orders made by a repeat, a meter or a limit) ---- */
+    const isPM = t => PM_SOURCES.indexOf(t.source) >= 0;
+    async function pmCalendar(user, month) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see the PM calendar');
+      const today = todayIso(now()), m = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : today.slice(0, 7);
+      const tasks = Object.values(await tasksById()).filter(t => isPM(t) && t.due && t.status !== 'Cancelled' &&
+        (t.due.slice(0, 7) === m || (isOpen(t) && t.due < today && m === today.slice(0, 7))))
+        .map(t => Object.assign(taskOut(t), { overdue: isOpen(t) && t.due < today }));
+      const planned = [];
+      (await getDocs(collection(db, 'taskRules'))).docs.map(d => d.data()).filter(r => r.active === true && r.repeat === 'Period' && r.started).forEach(r => {
+        const next = addPeriod(r.started, periodOf(r.period));
+        if (next.slice(0, 7) === m && next >= today) planned.push({ date: next, title: r.title, equipment: r.equipment || '', assignees: r.assignees || [] });
+      });
+      return { ok: true, month: m, today, tasks: tasks.sort((a, b) => String(a.due).localeCompare(String(b.due))), planned };
+    }
+    async function pmCompliance(user, months) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see the PM report');
+      const n = Math.min(Math.max(Number(months) || 6, 1), 24), today = todayIso(now());
+      const [ty, tm] = today.split('-').map(Number), keys = [];
+      for (let i = n - 1; i >= 0; i--) keys.push(new Date(Date.UTC(ty, tm - 1 - i, 1)).toISOString().slice(0, 7));
+      const tally = () => ({ due: 0, onTime: 0, late: 0, overdue: 0, pending: 0 });
+      const per = {}, eq = {};
+      keys.forEach(k => { per[k] = tally(); });
+      Object.values(await tasksById()).filter(t => isPM(t) && t.due && t.status !== 'Cancelled' && per[t.due.slice(0, 7)]).forEach(t => {
+        const k = t.due.slice(0, 7), name = t.equipment || '—';
+        [per[k], eq[name] || (eq[name] = tally())].forEach(c => {
+          if (isOpen(t)) { if (t.due < today) { c.overdue++; c.due++; } else c.pending++; }
+          else { c.due++; if (String(t.done).slice(0, 10) <= t.due) c.onTime++; else c.late++; }
+        });
+      });
+      const pct = c => (c.due ? Math.round(100 * c.onTime / c.due) : null);
+      return { ok: true, months: keys.map(k => Object.assign({ month: k, pct: pct(per[k]) }, per[k])),
+        equipment: Object.keys(eq).map(k => Object.assign({ name: k, pct: pct(eq[k]) }, eq[k]))
+          .sort((a, b) => (a.pct == null) - (b.pct == null) || a.pct - b.pct || b.due - a.due) };
+    }
+
+    /* ---- equipment history and the dashboard ---- */
+    function sameEquipment(t, e) {
+      if (e.line && t.line && lc(t.line) !== lc(e.line)) return false;
+      if (e.no && t.equipmentNo) return lc(t.equipmentNo) === lc(e.no);
+      return lc(t.equipment) === lc(e.name);
+    }
+    const taskTouches = (t, e) => sameEquipment(t, e) || (t.assets || []).some(a => sameEquipment({ equipment: a.name, equipmentNo: a.no, line: '' }, e));
+    /** Every work order on this equipment that this person may read, newest first, with its history (managers). */
+    async function equipmentHistory(user, e) {
+      if (!canSeeEquipment(user)) throw new Error('You do not have access to equipment');
+      e = e || {};
+      const eq = { name: clean(e.name, 120), no: clean(e.no, 60), line: clean(e.line, 80), loc: clean(e.loc, 40) };
+      const q = isManager(user) ? collection(db, 'tasks') : query(collection(db, 'tasks'), where('createdBy', '==', user.username));
+      const tasks = (await getDocs(q)).docs.map(d => taskOut(d.data())).filter(t => taskTouches(t, eq));
+      for (const t of tasks) {
+        t.events = [];
+        if (isManager(user)) t.events = ((await taskHistory(user, t.id)).history || []).map(h => ({ at: h.at, action: h.action, by: h.by, note: h.note }));
+      }
+      tasks.sort((a, b) => String(b.created).localeCompare(String(a.created)) || String(b.id).localeCompare(String(a.id)));
+      return { ok: true, equipment: eq, tasks };
+    }
+    async function dashboard(user) {
+      if (!isManager(user)) throw new Error('Dashboard is for supervisors');
+      // the first manager of the day also runs the daily jobs (Spark has no scheduler)
+      try { await within(60000, dailyCycle(user, false)); } catch (err) { /* the dashboard still opens */ }
+      const today = todayIso(now()), weekAgo = addDays(today, -6), month = today.slice(0, 7), since60 = addDays(today, -60);
+      const people = (await allUsers()).filter(u => u.active).map(u => ({ username: u.username, name: u.name, role: u.role, id: u.id }));
+      const all = Object.values(await tasksById());
+      const tasks = sortTasks(all.filter(t => isOpen(t) || String(t.updated).slice(0, 10) >= since60).map(taskOut));
+      const readingsToday = [];
+      for (const name of RECORD_PAGES) {
+        try {
+          const d = await getSheet(user, name);
+          const items = d.rows.filter(r => !r.section);
+          readingsToday.push({ sheet: name, total: items.length, filled: items.filter(r => r.value !== '').length, completed: d.completed, checkedBy: d.checkedBy || '' });
+        } catch (err) { readingsToday.push({ sheet: name, error: friendly(err) }); }
+      }
+      const checkDocs = (await getDocs(collection(db, 'checks'))).docs.map(d => d.data());
+      const checks = [], faults = [];
+      for (const type of CHECK_TYPES) {
+        const def = await getDoc(ref('checklists', type));
+        if (!def.exists()) continue;
+        const mine = checkDocs.filter(c => c.type === type);
+        checks.push({ type, units: (def.data().units || []).map(u => {
+          const r = mine.filter(c => c.unit === u && c.iso === today)[0];
+          return r ? { unit: u, status: r.status, by: r.operator, at: String(r.at).slice(11, 16), faults: r.faults } : { unit: u, status: '' };
+        }) });
+        mine.filter(c => /^action/i.test(c.status) && c.iso >= addDays(today, -13))
+          .forEach(c => faults.push({ type, date: c.iso, unit: c.unit, by: c.operator, status: c.status, faults: c.faults }));
+      }
+      faults.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      const logRows = (await getDocs(collection(db, 'readingLogs'))).docs.map(d => d.data()).map(r => ({ date: r.iso, sheet: r.page, username: r.username }));
+      const assignees = people.filter(p => ASSIGNABLE_ROLES.indexOf(p.role) >= 0);
+      const workload = assignees.map(p => {
+        const mine = all.filter(t => t.assignee === p.username);
+        const open = mine.filter(t => t.status === 'Open'), prog = mine.filter(t => t.status === 'In progress');
+        return { username: p.username, name: p.name, role: p.role, open: open.length, inProgress: prog.length,
+          overdue: open.concat(prog).filter(t => t.due && t.due < today).length,
+          doneWeek: mine.filter(t => t.status === 'Done' && String(t.done).slice(0, 10) >= weekAgo).length,
+          doneMonth: mine.filter(t => t.status === 'Done' && String(t.done).slice(0, 7) === month).length };
+      });
+      const [y0, m0] = today.split('-').map(Number), months = [];
+      for (let i = 0; i < 12; i++) months.push(new Date(Date.UTC(y0, m0 - 1 - i, 15)).toISOString().slice(0, 7));
+      const summary = months.map(m => {
+        const created = all.filter(t => String(t.created).slice(0, 7) === m);
+        const done = all.filter(t => t.status === 'Done' && String(t.done).slice(0, 7) === m);
+        const withDue = done.filter(t => t.due), onTime = withDue.filter(t => String(t.done).slice(0, 10) <= t.due).length;
+        const hours = done.map(t => (realMs(t.done) - realMs(t.created)) / 36e5).filter(h => h >= 0 && isFinite(h));
+        const rl = logRows.filter(r => String(r.date).slice(0, 7) === m), ck = checkDocs.filter(r => String(r.iso).slice(0, 7) === m);
+        const per = {};
+        const bump = (u, k) => { u = lc(u); if (!u) return; per[u] = per[u] || { tasksAssigned: 0, tasksDone: 0, readings: 0, checks: 0 }; per[u][k]++; };
+        created.forEach(t => bump(t.assignee, 'tasksAssigned')); done.forEach(t => bump(t.assignee, 'tasksDone'));
+        rl.forEach(r => bump(r.username, 'readings')); ck.forEach(r => bump(r.by, 'checks'));
+        return { month: m, created: created.length, done: done.length, dueTotal: withDue.length, onTime,
+                 avgHours: hours.length ? Math.round(hours.reduce((a, b) => a + b, 0) / hours.length * 10) / 10 : null,
+                 readings: rl.length, checks: ck.length, faults: ck.filter(r => /^action/i.test(r.status)).length, people: per };
+      });
+      let equipment = [], equipmentError = '';
+      try {
+        const outs = all.map(taskOut);
+        equipment = (await equipmentList(false)).map(e => {
+          const mine = outs.filter(t => taskTouches(t, e));
+          const done = mine.filter(t => t.status === 'Done').map(t => String(t.done).slice(0, 10)).sort();
+          return Object.assign({}, e, { jobs: mine.length, open: mine.filter(isOpen).length, lastDone: done.length ? done[done.length - 1] : '' });
+        });
+      } catch (err) { equipmentError = friendly(err); }
+      const pendingRequests = (await getDocs(collection(db, 'requests'))).docs.filter(d => d.data().status === 'Pending').length;
+      const pendingPOs = (await getDocs(collection(db, 'purchaseOrders'))).docs.filter(d => d.data().status === 'Requested').length;
+      return { ok: true, today, generatedAt: nowText(), people, assignable: assignees, equipment, equipmentError, tasks, readings: readingsToday,
+               checks, faults: faults.slice(0, 40), workload, months: summary, pendingRequests, pendingPOs };
+    }
+
+    /* ---- reports: work orders, workload, downtime (MTTR / MTBF), parts; CSV to download (Spark cannot e-mail) ---- */
+    function reportRange(f) {
+      f = f || {};
+      const today = todayIso(now());
+      let from, to;
+      if (f.from || f.to) {
+        from = cleanDate(f.from); to = cleanDate(f.to || today);
+        if (!from) throw new Error('Choose the start date');
+        if (!to) throw new Error('Choose the end date');
+      } else {
+        const n = Math.max(1, Math.min(REPORT_MAX_DAYS, Number(f.days) || 30));
+        to = today; from = addDays(today, -(n - 1));
+      }
+      if (from > to) throw new Error('The start date is after the end date');
+      const days = Math.round((isoNoon(to) - isoNoon(from)) / 864e5) + 1;
+      if (days > REPORT_MAX_DAYS) throw new Error('Choose a period of at most one year');
+      return { from, to, days };
+    }
+    async function report(user, f) {
+      if (!isManager(user)) throw new Error('Reports are for supervisors');
+      const rg = reportRange(f), today = todayIso(now());
+      const inR = d => { d = String(d || '').slice(0, 10); return d >= rg.from && d <= rg.to; };
+      const rangeStart = stampMs(rg.from + ' 00:00'), rangeEnd = Math.min(stampMs(rg.to + ' 23:59') + 60000, stampMs(nowText()));
+      const periodMin = Math.max(1, Math.round((rangeEnd - rangeStart) / 60000));
+      const all = Object.values(await tasksById()).filter(t => t.status !== 'Cancelled' || inR(t.created));
+      const created = all.filter(t => inR(t.created)), done = all.filter(t => t.status === 'Done' && inR(t.done)), open = all.filter(isOpen);
+      const overdue = open.filter(t => t.due && t.due < today), withDue = done.filter(t => t.due);
+      const onTime = withDue.filter(t => String(t.done).slice(0, 10) <= t.due).length;
+      const hoursToDone = done.map(t => (stampMs(t.done) - stampMs(t.created)) / 36e5).filter(h => isFinite(h) && h >= 0);
+      const byCat = {};
+      created.forEach(t => { const c = t.category || '—'; (byCat[c] = byCat[c] || { created: 0, done: 0 }).created++; });
+      done.forEach(t => { const c = t.category || '—'; (byCat[c] = byCat[c] || { created: 0, done: 0 }).done++; });
+      const workOrders = { created: created.length, done: done.length, open: open.length, overdue: overdue.length,
+        onTimePct: withDue.length ? Math.round(onTime / withDue.length * 100) : null, avgHoursToDone: avg(hoursToDone),
+        hoursLogged: round2(done.reduce((a, t) => a + (Number(t.hours) || 0), 0)),
+        byCategory: Object.keys(byCat).sort().map(k => ({ name: k, created: byCat[k].created, done: byCat[k].done })),
+        byPriority: PRIORITIES.map(p => ({ name: p, created: created.filter(t => (t.priority || 'Normal') === p).length, done: done.filter(t => (t.priority || 'Normal') === p).length })) };
+      const names = {}; (await allUsers()).forEach(u => { names[u.username] = u.name; });
+      const who = {};
+      const slot = t => { const k = lc(t.assignee); return k ? (who[k] = who[k] || { username: t.assignee, name: names[k] || t.assigneeName || t.assignee, open: 0, overdue: 0, done: 0, hours: 0, h: [] }) : null; };
+      open.forEach(t => { const w = slot(t); if (w) { w.open++; if (t.due && t.due < today) w.overdue++; } });
+      done.forEach(t => { const w = slot(t); if (w) { w.done++; w.hours += Number(t.hours) || 0; const h = (stampMs(t.done) - stampMs(t.created)) / 36e5; if (isFinite(h) && h >= 0) w.h.push(h); } });
+      const workload = Object.keys(who).map(k => { const w = who[k]; return { username: w.username, name: w.name, open: w.open, overdue: w.overdue, done: w.done, hours: round2(w.hours), avgHoursToDone: avg(w.h) }; })
+        .sort((a, b) => (b.open + b.done) - (a.open + a.done) || a.name.localeCompare(b.name));
+      // assets: downtime, MTTR, MTBF (unplanned stops only)
+      const nowMs = stampMs(nowText()), by = {};
+      (await getDocs(collection(db, 'downtime'))).docs.map(d => d.data()).forEach(r => {
+        const a = stampMs(r.started), b = r.status === 'Offline' ? nowMs : stampMs(r.ended);
+        if (!isFinite(a) || !isFinite(b)) return;
+        const lo = Math.max(a, rangeStart), hi = Math.min(b, rangeEnd);
+        if (hi <= lo && !inR(r.started)) return;
+        const e = by[r.no] = by[r.no] || { no: r.no, name: r.equipment, stops: 0, unplannedStops: 0, minutes: 0, unplannedMinutes: 0, plannedMinutes: 0, repair: [], causes: {} };
+        const mins = Math.max(0, Math.round((hi - lo) / 60000));
+        e.minutes += mins;
+        if (r.type === 'Planned') e.plannedMinutes += mins; else e.unplannedMinutes += mins;
+        if (inR(r.started)) {
+          e.stops++;
+          if (r.type !== 'Planned') {
+            e.unplannedStops++;
+            if (r.status !== 'Offline') e.repair.push(Math.max(0, Math.round((b - a) / 60000)));
+            const c = r.cause || '—'; e.causes[c] = (e.causes[c] || 0) + mins;
+          }
+        }
+      });
+      const assets = Object.keys(by).map(k => {
+        const e = by[k], up = Math.max(0, periodMin - e.minutes);
+        return { no: e.no, name: e.name, stops: e.stops, unplannedStops: e.unplannedStops, minutes: e.minutes, unplannedMinutes: e.unplannedMinutes, plannedMinutes: e.plannedMinutes,
+                 mttrMin: e.repair.length ? Math.round(e.repair.reduce((x, y) => x + y, 0) / e.repair.length) : null,
+                 mtbfHours: e.unplannedStops ? Math.round(up / e.unplannedStops / 60 * 10) / 10 : null,
+                 availabilityPct: Math.round(Math.max(0, periodMin - e.minutes) / periodMin * 1000) / 10 };
+      }).sort((a, b) => b.minutes - a.minutes);
+      const allRepair = [].concat(...Object.keys(by).map(k => by[k].repair)), causeTot = {};
+      Object.keys(by).forEach(k => Object.keys(by[k].causes).forEach(c => { causeTot[c] = (causeTot[c] || 0) + by[k].causes[c]; }));
+      const sumA = k => assets.reduce((x, a) => x + a[k], 0);
+      const downtime = { stops: sumA('stops'), unplannedStops: sumA('unplannedStops'), minutes: sumA('minutes'), unplannedMinutes: sumA('unplannedMinutes'),
+        plannedMinutes: sumA('plannedMinutes'), mttrMin: allRepair.length ? Math.round(allRepair.reduce((x, y) => x + y, 0) / allRepair.length) : null,
+        byCause: Object.keys(causeTot).map(c => ({ name: c, minutes: causeTot[c] })).sort((a, b) => b.minutes - a.minutes) };
+      // parts (a technician's movement has no price: the part's price is used)
+      const costs = {}; (await getDocs(collection(db, 'partStock'))).docs.forEach(d => { costs[d.data().key] = stockOut(d.data()).cost; });
+      const parts = {}; let partsCost = 0;
+      (await getDocs(collection(db, 'partMoves'))).docs.map(d => d.data()).forEach(r => {
+        if ((r.type !== 'Used' && r.type !== 'Returned') || !inR(r.at)) return;
+        const q = -r.qty, c = q * (r.cost != null ? r.cost : costs[r.key] || 0);
+        partsCost += c;
+        const e = parts[r.key] = parts[r.key] || { no: r.no, name: r.name, qty: 0, cost: 0 };
+        e.qty += q; e.cost += c;
+      });
+      const top = Object.keys(parts).map(k => ({ no: parts[k].no, name: parts[k].name, qty: round3(parts[k].qty), cost: round3(parts[k].cost) }))
+        .filter(x => x.qty !== 0).sort((a, b) => b.cost - a.cost || b.qty - a.qty).slice(0, 10);
+      const out = { ok: true, range: rg, generated: nowText(), workOrders, workload, assets, downtime, parts: { cost: round3(partsCost), top } };
+      if (f && f.csv) out.csv = reportCsv(out);
+      return out;
+    }
+    const csvCell = v => { const x = v == null ? '' : String(v); return /[",\n\r]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+    const csvRow = a => a.map(csvCell).join(',');
+    function reportCsv(r) {
+      const w = r.workOrders, d = r.downtime, L = [];
+      L.push(csvRow(['Holoul maintenance report', r.range.from, r.range.to, 'Generated ' + r.generated]));
+      L.push(''); L.push(csvRow(['WORK ORDERS'])); L.push(csvRow(['Created', 'Done', 'Open now', 'Overdue now', 'On time %', 'Avg hours to finish', 'Hours logged']));
+      L.push(csvRow([w.created, w.done, w.open, w.overdue, w.onTimePct, w.avgHoursToDone, w.hoursLogged]));
+      L.push(''); L.push(csvRow(['By category', 'Created', 'Done'])); w.byCategory.forEach(c => L.push(csvRow([c.name, c.created, c.done])));
+      L.push(''); L.push(csvRow(['By priority', 'Created', 'Done'])); w.byPriority.forEach(c => L.push(csvRow([c.name, c.created, c.done])));
+      L.push(''); L.push(csvRow(['WORKLOAD'])); L.push(csvRow(['Person', 'Open now', 'Overdue now', 'Done', 'Hours logged', 'Avg hours to finish']));
+      r.workload.forEach(p => L.push(csvRow([p.name, p.open, p.overdue, p.done, p.hours, p.avgHoursToDone])));
+      L.push(''); L.push(csvRow(['ASSETS']));
+      L.push(csvRow(['Asset no', 'Asset', 'Stops', 'Unplanned stops', 'Downtime min', 'Unplanned min', 'Planned min', 'MTTR min', 'MTBF hours', 'Availability %']));
+      r.assets.forEach(a => L.push(csvRow([a.no, a.name, a.stops, a.unplannedStops, a.minutes, a.unplannedMinutes, a.plannedMinutes, a.mttrMin, a.mtbfHours, a.availabilityPct])));
+      L.push(''); L.push(csvRow(['Lost time by cause (unplanned)', 'Minutes'])); d.byCause.forEach(c => L.push(csvRow([c.name, c.minutes])));
+      L.push(''); L.push(csvRow(['PARTS', 'Total cost', r.parts.cost])); L.push(csvRow(['Part no', 'Part', 'Net qty used', 'Cost'])); r.parts.top.forEach(p => L.push(csvRow([p.no, p.name, p.qty, p.cost])));
+      return L.join('\n');
+    }
+    const NO_MAIL = 'E-mail is not available in this version — download the report (CSV) and send it yourself';
+
+    /* ---- settings and cost per machine ---- */
+    async function settingsDoc() {
+      const s = await getDoc(ref('settings', 'app'));
+      const d = s.exists() ? s.data() : {};
+      return { laborRate: Number(d.laborRate) || 0, downtimeRate: Number(d.downtimeRate) || 0, publicForm: d.publicForm === true };
+    }
+    async function settingsGet(user) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see the settings');
+      const s = await settingsDoc();
+      const publicPending = (await getDocs(collection(db, 'requests'))).docs.filter(d => d.data().by === '(public)' && d.data().status === 'Pending').length;
+      return Object.assign({ ok: true }, s, { publicPending, currency: 'SAR' });
+    }
+    function cleanRate(v) {
+      if (v == null || String(v).trim() === '') return 0;
+      const n = numOf(v);
+      if (n === null || n < 0 || n > 100000) throw new Error('A rate must be a number from 0 to 100000');
+      return round2(n);
+    }
+    async function settingsSave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change the settings');
+      f = f || {};
+      const s = await settingsDoc();
+      if (f.laborRate !== undefined) s.laborRate = cleanRate(f.laborRate);
+      if (f.downtimeRate !== undefined) s.downtimeRate = cleanRate(f.downtimeRate);
+      if (f.publicForm !== undefined) s.publicForm = !!f.publicForm;
+      const b = writeBatch(db);
+      b.set(ref('settings', 'app'), Object.assign({}, s, stamp(user)));
+      await b.commit();
+      return settingsGet(user);
+    }
+    /** Cost per machine for a period: parts used on its work orders, labor hours × the rate, downtime hours × the rate.
+     *  Work orders that cover several machines share their cost equally. */
+    async function costReport(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see maintenance cost');
+      f = f || {};
+      const today = todayIso(now());
+      let to = cleanDate(f.to) || today, from = cleanDate(f.from);
+      if (f.period) {
+        to = today;
+        from = f.period === 'month' ? today.slice(0, 8) + '01' : f.period === 'year' ? today.slice(0, 5) + '01-01'
+             : addDays(today, -(Math.max(1, Math.min(Number(f.period) || 90, 800)) - 1));
+      }
+      from = from || addDays(to, -89);
+      if (from > to) throw new Error('The start date is after the end date');
+      if (addDays(from, 800) < to) throw new Error('Choose a period of up to about 2 years');
+      const st = await settingsDoc(), labor = st.laborRate, downRate = st.downtimeRate;
+      const byId = await tasksById(), rows = {};
+      const bucket = (no, name) => { const k = no || ('n:' + lc(name || '')); return rows[k] || (rows[k] = { no: no || '', name: name || (no || 'No machine'), parts: 0, labor: 0, hours: 0, downHours: 0, downCost: 0, orders: {}, unpriced: 0 }); };
+      const assetsOf = t => {
+        const list = [], seen = {};
+        [{ no: t.equipmentNo, name: t.equipment }].concat((t.assets || []).map(a => ({ no: a.no, name: a.name }))).forEach(a => {
+          const k = a.no || ('n:' + lc(a.name)); if ((a.no || a.name) && !seen[k]) { seen[k] = 1; list.push(a); }
+        });
+        return list.length ? list : [{ no: '', name: '' }];
+      };
+      const order = (b, t) => b.orders[t.id] || (b.orders[t.id] = { id: t.id, title: t.title, date: String(t.done || t.created || '').slice(0, 10), parts: 0, labor: 0, hours: 0 });
+      const costs = {}; (await getDocs(collection(db, 'partStock'))).docs.forEach(d => { costs[d.data().key] = stockOut(d.data()).cost; });
+      (await getDocs(collection(db, 'partMoves'))).docs.map(d => d.data()).forEach(r => {
+        if ((r.type !== 'Used' && r.type !== 'Returned') || !r.order) return;
+        const d = String(r.at).slice(0, 10); if (d < from || d > to) return;
+        const t = byId[r.order]; if (!t) return;
+        const price = r.cost != null ? r.cost : costs[r.key];
+        const qty = -r.qty, amount = qty * (price || 0), as = assetsOf(t);
+        as.forEach(a => { const b = bucket(a.no, a.name); b.parts += amount / as.length; order(b, t).parts += amount / as.length; if (price == null && qty > 0) b.unpriced++; });
+      });
+      Object.values(byId).forEach(t => {
+        if (t.status !== 'Done') return;
+        const h = Number(t.hours); if (!(h > 0)) return;
+        const d = String(t.done || '').slice(0, 10); if (!d || d < from || d > to) return;
+        const as = assetsOf(t);
+        as.forEach(a => { const b = bucket(a.no, a.name); b.hours += h / as.length; b.labor += h * labor / as.length; const o = order(b, t); o.hours += h / as.length; o.labor += h * labor / as.length; });
+      });
+      const nowT = nowText();
+      (await getDocs(collection(db, 'downtime'))).docs.map(d => d.data()).forEach(r => {
+        const d = String(r.started).slice(0, 10); if (d < from || d > to) return;
+        const mins = r.status === 'Offline' ? minutesBetween(r.started, nowT) : Number(r.minutes) || 0;
+        const b = bucket(r.no, r.equipment);
+        b.downHours += mins / 60; b.downCost += mins / 60 * downRate;
+      });
+      const list = Object.keys(rows).map(k => rows[k]).map(b => {
+        const o = { no: b.no, name: b.name, parts: round2(b.parts), labor: round2(b.labor), hours: round2(b.hours), downHours: round2(b.downHours), downCost: round2(b.downCost),
+                    unpriced: b.unpriced, orderCount: Object.keys(b.orders).length };
+        o.total = round2(o.parts + o.labor + o.downCost);
+        if (f.no && b.no === String(f.no)) o.orders = Object.keys(b.orders).map(k => b.orders[k]).map(x => ({ id: x.id, title: x.title, date: x.date, parts: round2(x.parts), labor: round2(x.labor), hours: round2(x.hours) }))
+          .sort((x, y) => String(y.date).localeCompare(String(x.date)));
+        return o;
+      }).filter(o => o.total > 0 || o.hours > 0 || o.downHours > 0 || o.orderCount > 0).sort((a, b) => b.total - a.total || b.downHours - a.downHours);
+      const sum = k => round2(list.reduce((a, x) => a + x[k], 0));
+      return { ok: true, from, to, laborRate: labor, downtimeRate: downRate, currency: 'SAR', rows: list,
+               totals: { parts: sum('parts'), labor: sum('labor'), downCost: sum('downCost'), total: sum('total'), hours: sum('hours'), downHours: sum('downHours') } };
+    }
+
     /* ---------- one-time import of the basics (file made by export.gs) ---------- */
 
     /** Users (with their current PINs), equipment, spare parts and photos. Safe to run again:
@@ -2472,6 +3076,22 @@
       estimate: b => withUser(u => estimate(u, b)),
       schedule: b => withUser(u => schedule(u, b)),
       scheduleMove: b => withUser(u => scheduleMove(u, b)),
+      // phase 5: repeating tasks, daily run, PM, dashboard, reports, cost
+      taskRuleCreate: b => withUser(u => taskRuleCreate(u, b.task, b.auto)),
+      taskRules: () => withUser(u => taskRulesList(u)),
+      taskRuleStatus: b => withUser(u => taskRuleStatus(u, b.id, !!b.active)),
+      cycle: b => withUser(u => dailyCycle(u, b.force !== false)),
+      pmCalendar: b => withUser(u => pmCalendar(u, b.month)),
+      pmCompliance: b => withUser(u => pmCompliance(u, b.months)),
+      equipmentHistory: b => withUser(u => equipmentHistory(u, b.equipment)),
+      dashboard: () => withUser(u => dashboard(u)),
+      report: b => withUser(u => report(u, b)),
+      reportEmail: () => withUser(async u => { if (!isManager(u)) throw new Error('Reports are for supervisors'); throw new Error(NO_MAIL); }),
+      reportRecipients: () => withUser(async u => { if (!isManager(u)) throw new Error('Reports are for supervisors'); return { ok: true, recipients: [], note: NO_MAIL }; }),
+      reportRecipientSave: () => withUser(async u => { if (!isManager(u)) throw new Error('Reports are for supervisors'); throw new Error(NO_MAIL); }),
+      settings: () => withUser(u => settingsGet(u)),
+      settingsSave: b => withUser(u => settingsSave(u, b.settings)),
+      costReport: b => withUser(u => costReport(u, b)),
       /** Many queued changes from a phone in one go; each gets its own answer (as syncOps in Code.gs). */
       sync: b => withUser(async u => {
         if (!Array.isArray(b.ops)) throw new Error('No changes sent');

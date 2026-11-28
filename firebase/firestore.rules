@@ -178,6 +178,8 @@ service cloud.firestore {
         && request.resource.data.status == 'Open' && request.resource.data.mentioned.size() == 0 && (
           // someone with the tasks right, for a technician or operator
           (can('tasks') && assignableUser(request.resource.data.assignee))
+          // a manager's phone, for a supervisor (the daily run's fault work orders)
+          || (isManager() && managerUser(request.resource.data.assignee))
           // an operator's failed daily check: a fault work order for a supervisor, about their own equipment
           || (request.resource.data.source == 'Check' && authed() && me().equipment != ''
               && request.resource.data.link == me().equipment && request.resource.data.title.matches('^Fault: .*')
@@ -249,7 +251,7 @@ service cloud.firestore {
     function countRight(name) {
       // tasks: also operators (fault work orders) and readers (limit work orders); the task rules decide what they may create
       return (name == 'tasks' && (can('tasks') || (authed() && (me().equipment != '' || readsPages()))))
-        || (name in ['requests', 'downtime', 'runs'] && authed()) || (name in ['templates', 'limits', 'procedures', 'timeOff'] && isManager())
+        || (name in ['requests', 'downtime', 'runs'] && authed()) || (name in ['templates', 'limits', 'procedures', 'timeOff', 'rules'] && isManager())
         || (name in ['vendors', 'purchaseOrders'] && can('spares'));
     }
 
@@ -340,6 +342,9 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['type', 'unit', 'iso', 'at', 'by', 'userId', 'operator', 'status', 'faults', 'values',
                                                  'answers', 'faultTask', 'updatedAt'])
         && request.resource.data.updatedAt == request.time;
+      // the daily run links a fault work order it made for a check that was saved offline
+      allow update: if isManager() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['faultTask'])
+        && resource.data.faultTask == '' && exists(taskPath(request.resource.data.faultTask));
     }
 
     // Meters (running hours and others): people with the equipment right.
@@ -498,6 +503,35 @@ service cloud.firestore {
       allow create: if isManager() && id.matches('^O-[0-9]{3,}$') && request.resource.data.id == id && stamped(request.resource.data)
         && request.resource.data.to >= request.resource.data.from;
       allow delete: if isManager();
+    }
+
+    // ================= phase 5: repeating tasks, daily run, settings =================
+
+    match /taskRules/{id} {
+      allow read: if isManager();
+      allow create, update: if isManager() && id.matches('^R-[0-9]{4,}$') && request.resource.data.id == id
+        && request.resource.data.assignees is list && request.resource.data.openTasks is list
+        && request.resource.data.repeat in ['Period', 'Hours'] && request.resource.data.active is bool;
+    }
+    // progress of the reading schedules set on equipment
+    match /autoLog/{key} {
+      allow read: if isManager();
+      allow create, update: if isManager() && request.resource.data.openTasks is list && stamped(request.resource.data);
+    }
+    // the daily run: once a day, whichever manager's phone gets there first
+    match /meta/cycle {
+      allow read: if isManager();
+      allow create, update: if isManager() && request.resource.data.keys().hasOnly(['day', 'by', 'at'])
+        && request.resource.data.by == uname() && request.resource.data.at == request.time
+        && request.resource.data.day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+    match /settings/app {
+      allow read: if isManager();
+      allow create, update: if isManager() && stamped(request.resource.data)
+        && request.resource.data.keys().hasOnly(['laborRate', 'downtimeRate', 'publicForm', 'updated', 'updatedBy'])
+        && request.resource.data.laborRate is number && request.resource.data.laborRate >= 0 && request.resource.data.laborRate <= 100000
+        && request.resource.data.downtimeRate is number && request.resource.data.downtimeRate >= 0 && request.resource.data.downtimeRate <= 100000
+        && request.resource.data.publicForm is bool;
     }
 
     // everything else: closed

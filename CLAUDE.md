@@ -108,16 +108,17 @@ Muaz decided (2026-11-28) to move to Firebase on the **free Spark plan** (no Clo
 only the basics (users, equipment, spare parts); old tasks and readings stay in Sheets. The live app is untouched.
 Plan, phases and data model: `firebase/PLAN.md`. Phase 1 (sign-in, employees, equipment, spares, photos,
 export/import), phase 2 (work orders, requests, comments, templates, in-app inbox), phase 3 (reading pages,
-daily checks, meters, downtime, reading limits) and phase 4 (stock movements, vendors, purchase orders, procedures,
-shifts / time off / schedule) are built and tested; not wired into the UI yet (phase 6 — see "Notes for phase 6"
-in PLAN.md).
+daily checks, meters, downtime, reading limits), phase 4 (stock movements, vendors, purchase orders, procedures,
+shifts / time off / schedule) and phase 5 (repeating tasks, the daily run, PM calendar / compliance, dashboard,
+reports with CSV, settings, cost per machine) are built and tested; not wired into the UI yet (phase 6 — see
+"Notes for phase 6" in PLAN.md).
 
 - `firebase/fbapi.js` — the backend running in the browser; same action names and answers as `Code.gs`.
 - `firebase/firestore.rules` — the security boundary (no server). Every new action needs its rules + raw-write tests.
 - `firebase/export.gs` — read-only exporter, added as a second file to the Apps Script project at cutover.
 - Tests: `cd firebase/test && npm install && npm test` (Firestore + Auth emulators, project `demo-holoul`).
   Suites: `api.test.mjs` (phase 1), `tasks.test.mjs` (phase 2), `readings.test.mjs` (phase 3), `stock.test.mjs`
-  (phase 4); shared plumbing in
+  (phase 4), `pm.test.mjs` (phase 5; moves the app clock with `device({ now })`); shared plumbing in
   `helpers.mjs`. Rule mutants should each fail a suite. Never edit `firestore.rules` to make a mutant: write it to
   `mutant.rules` with a `mutant.json` config pointing at it (both git-ignored), so a killed run leaves the real rules intact.
 

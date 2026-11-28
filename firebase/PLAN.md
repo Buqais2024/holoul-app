@@ -49,7 +49,7 @@ every rule that protects data in `Code.gs` (`withUser`, `isManager`, permission 
    meters, downtime. ← *done*
 4. **Stock & purchasing** — part movements, vendors, purchase orders, procedures, team schedule / time off. ← *done*
 5. **PM, dashboard & reports** — repeating tasks and automation cycle, PM calendar / compliance, dashboard,
-   reports and cost per machine (CSV download).
+   reports and cost per machine (CSV download). ← *done*
 6. **Public fault form, wiring and cutover** — switch in `sync.js`, Firebase Hosting or GitHub Pages, import live data,
    retire Apps Script.
 
@@ -142,3 +142,23 @@ finished job; title, assignee, flags and approval are the supervisor's.
 - Parts on a work order are found through `orderAssignee` / `orderCreator` on the movement, so a technician's phone can
   ask only for the movements it may read.
 - Job time estimates for someone with the tasks right (not a manager) use only the work orders they made.
+
+## Collections (phase 5)
+
+| Path | Fields |
+|---|---|
+| `taskRules/{R-0001}` | a repeating task: title, …, repeat (Period / Hours), period or hours, assignees[], dueDays, active, started, hoursAtStart, openTasks[] |
+| `autoLog/{asset reading}` | progress of the reading schedule set on a piece of equipment ("Automation task") |
+| `meta/cycle` | day, by, at — the daily run happened today |
+| `settings/app` | laborRate, downtimeRate, publicForm |
+
+- **The daily run** (`dailyCycle`, action `cycle`): Spark has no scheduler, so the first supervisor / manager to open
+  the dashboard each day runs it (a transaction on `meta/cycle` makes it once a day; the `cycle` action runs it again
+  by hand). It makes due repeats and reading schedules, sends due / late reminders (once a day per job), catches up
+  fault work orders for daily checks saved offline and limit work orders for readings saved offline, and announces
+  low stock. If nobody with a manager role opens the app on a day, that day's jobs happen the next time one does.
+- Work orders it makes are created by that manager's account and shown as "Automation".
+- **Reports**: the same figures as Code.gs, with `csv: true` for a download. E-mail actions answer that e-mail is not
+  available in this version (Spark has no server to send mail).
+- Equipment history for someone with the equipment right who is not a manager lists only the work orders they made
+  (the rules do not let them read the others).
