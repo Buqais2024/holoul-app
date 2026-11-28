@@ -1,0 +1,125 @@
+rules_version = '2';
+
+// Holoul Maintenance — Firestore rules. There is no server: these rules are the security boundary.
+// Every check that Code.gs did with withUser / isManager / permission flags must be here too.
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    // ---------- who is asking ----------
+    // Accounts are "<username>@g<gen>.holoul.app"; users/<username>.uid names the account that is valid now.
+    function uname() { return request.auth.token.email.split('@')[0]; }
+    function userPath(u) { return /databases/$(db)/documents/users/$(u); }
+    function setupPath() { return /databases/$(db)/documents/meta/setup; }
+    function hasEmail() { return request.auth != null && request.auth.token.email is string; }
+    function me() { return get(userPath(uname())).data; }
+    function authed() {
+      return hasEmail() && exists(userPath(uname())) && me().uid == request.auth.uid && me().active == true;
+    }
+    function managerRole(r) { return r in ['Supervisor', 'Operations Manager']; }
+    function isManager() { return authed() && managerRole(me().role); }
+    // Extra rights (Users sheet columns M–O). Managers always have them.
+    function can(p) { return authed() && (managerRole(me().role) || me().get('perms', {}).get(p, false) == true); }
+
+    // First start: while meta/setup does not exist, the person who creates it (in the same batch) becomes Supervisor.
+    function bootstrapping() {
+      return hasEmail() && !exists(setupPath()) && existsAfter(setupPath());
+    }
+
+    // ---------- shapes ----------
+    function str(v, max) { return v is string && v.size() <= max; }
+    function validUser(d, u) {
+      return d.keys().hasOnly(['id', 'name', 'username', 'role', 'equipment', 'active', 'perms', 'uid', 'gen',
+                               'updated', 'updatedBy', 'renamedTo'])
+        && d.username == u && str(d.name, 80) && d.name.size() > 0 && str(d.id, 20)
+        && d.role in ['Mech-Technician', 'Elec-Technician', 'Forklift Operator', 'Skid loader Operator',
+                      'Supervisor', 'Operations Manager']
+        && str(d.equipment, 20) && d.active is bool && d.perms is map
+        && d.perms.keys().hasOnly(['tasks', 'equipment', 'spares'])
+        && str(d.uid, 128) && d.gen is int && d.gen >= 1;
+    }
+    function validEquipment(d) {
+      return d.keys().hasOnly(['name', 'no', 'line', 'loc', 'cat', 'status', 'auto', 'seq', 'updated', 'updatedBy'])
+        && str(d.name, 120) && d.name.size() > 0 && str(d.no, 60) && str(d.line, 80) && d.line.size() > 0
+        && str(d.loc, 40) && str(d.cat, 80) && d.status in ['Active', 'Deleted'] && str(d.auto, 500) && d.seq is number;
+    }
+    function validSpare(d) {
+      return d.keys().hasOnly(['kind', 'no', 'brand', 'desc', 'qty', 'name', 'required', 'available', 'used',
+                               'machine', 'status', 'seq', 'updated', 'updatedBy'])
+        && d.kind in ['electrical', 'mechanical'] && str(d.no, 60) && d.no.size() > 0
+        && d.status in ['Active', 'Deleted'] && d.seq is number;
+    }
+    function stamped(d) { return d.updated == request.time && d.updatedBy == uname(); }
+
+    // ---------- meta ----------
+    match /meta/setup {
+      allow get: if true;   // the sign-in screen asks whether first-time setup is still open
+      allow create: if hasEmail() && !exists(setupPath())
+        && getAfter(userPath(uname())).data.role == 'Supervisor'
+        && getAfter(userPath(uname())).data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['by', 'at']) && request.resource.data.by == uname()
+        && request.resource.data.at == request.time;
+    }
+    match /meta/counters {
+      allow get: if authed();
+      allow create, update: if isManager() || bootstrapping();
+    }
+
+    // ---------- people ----------
+    match /logins/{u} {
+      allow get: if true;            // only the current account generation, one name at a time
+      allow list: if false;          // usernames cannot be listed by strangers
+      allow create, update: if (isManager() || (bootstrapping() && u == uname()))
+        && request.resource.data.keys().hasOnly(['gen']) && request.resource.data.gen is int;
+    }
+
+    match /users/{u} {
+      allow get: if hasEmail() && (uname() == u || authed());   // your own record, even when inactive
+      allow list: if authed();
+      allow create: if validUser(request.resource.data, u) && stamped(request.resource.data) && (
+          isManager()
+          || (bootstrapping() && u == uname() && request.resource.data.role == 'Supervisor'
+              && request.resource.data.active == true && request.resource.data.uid == request.auth.uid));
+      // A manager cannot deactivate themself, change their own role or move their own account.
+      allow update: if isManager() && validUser(request.resource.data, u) && stamped(request.resource.data)
+        && (u != uname() || (request.resource.data.role == resource.data.role
+                             && request.resource.data.active == true
+                             && request.resource.data.uid == resource.data.uid));
+      allow delete: if false;
+    }
+
+    // ---------- equipment ----------
+    match /equipment/{id} {
+      allow read: if authed();
+      // Only a manager sets the automation rule.
+      allow create: if can('equipment') && validEquipment(request.resource.data) && stamped(request.resource.data)
+        && (request.resource.data.auto == '' || isManager());
+      allow update: if can('equipment') && validEquipment(request.resource.data) && stamped(request.resource.data)
+        && (request.resource.data.auto == resource.data.auto || isManager());
+      allow delete: if false;   // soft delete through status
+    }
+
+    // ---------- spare parts ----------
+    match /spares/{id} {
+      allow read: if authed();
+      allow create, update: if can('spares') && validSpare(request.resource.data) && stamped(request.resource.data)
+        && (resource == null || resource.data.kind == request.resource.data.kind);
+      allow delete: if false;
+    }
+
+    // ---------- photos (Spark has no Cloud Storage for new projects) ----------
+    function photoRight(kind) { return (kind == 'equipment' && can('equipment')) || (kind == 'spare' && can('spares')); }
+    match /photos/{pid} {
+      allow read: if authed();
+      allow create, update: if photoRight(request.resource.data.kind)
+        && pid == request.resource.data.kind + '__' + request.resource.data.key + '__' + request.resource.data.slot
+        && request.resource.data.keys().hasOnly(['kind', 'key', 'slot', 'data', 'thumb', 'updated', 'updatedBy'])
+        && request.resource.data.slot in ['main', 'extra1', 'extra2']
+        && str(request.resource.data.data, 1000000) && request.resource.data.data.matches('^data:image/.*')
+        && str(request.resource.data.thumb, 100000) && stamped(request.resource.data);
+      allow delete: if photoRight(resource.data.kind);
+    }
+
+    // everything else: closed
+    match /{path=**} { allow read, write: if false; }
+  }
+}

@@ -102,6 +102,18 @@ https://claude.ai/artifact/5tHdFYaFgkm7KkkmoB3BuQ
 - Ticked but unbuilt: **in-app chat** (feature 55). Comments on tasks/requests cover most of it.
 - Decide whether to commit R7 + R8 + v25 to `release-17-tasks` and deploy.
 
+## Firebase version (in progress, `firebase/`)
+
+Muaz decided (2026-11-28) to move to Firebase on the **free Spark plan** (no Cloud Functions, no Storage), moving
+only the basics (users, equipment, spare parts); old tasks and readings stay in Sheets. The live app is untouched.
+Plan, phases and data model: `firebase/PLAN.md`. Phase 1 (sign-in, employees, equipment, spares, photos,
+export/import) is built and tested; not wired into the UI yet.
+
+- `firebase/fbapi.js` — the backend running in the browser; same action names and answers as `Code.gs`.
+- `firebase/firestore.rules` — the security boundary (no server). Every new action needs its rules + raw-write tests.
+- `firebase/export.gs` — read-only exporter, added as a second file to the Apps Script project at cutover.
+- Tests: `cd firebase/test && npm install && npm test` (Firestore + Auth emulators, project `demo-holoul`).
+
 ## Conventions
 
 - No build step, no framework, no npm dependencies in the app itself. Plain HTML/CSS/JS.
