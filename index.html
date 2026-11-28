@@ -634,7 +634,10 @@
 <div class="xsheet hidden" id="xSheet"><div class="xcard" role="dialog" aria-modal="true"><div class="xhead"><h3 id="xTitle"></h3><button class="iconbtn sm" id="xClose" type="button" aria-label="Close" data-i18n-aria="close"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div><div id="xBody"></div></div></div>
 <div class="toast" id="toast"></div>
 
-<script src="sync.js?v=25"></script>
+<script src="firebase/config.js?v=26"></script>
+<script src="firebase/fbapi.js?v=26"></script>
+<script src="sync.js?v=26"></script>
+<script type="module" src="firebase/fbload.js?v=26"></script>
 <script>
 const HS = window.HoloulSync;
 
@@ -1841,7 +1844,7 @@ let dashLoading = null;
 function loadDash(){
   if(window.HoloulDash) return Promise.resolve(window.HoloulDash);
   if(!dashLoading) dashLoading = new Promise((res, rej) => {
-    const s = document.createElement('script'); s.src = 'dash.js?v=25';
+    const s = document.createElement('script'); s.src = 'dash.js?v=26';
     s.onload = () => res(window.HoloulDash); s.onerror = () => { dashLoading = null; rej(new Error('dash')); };
     document.head.appendChild(s);
   });
@@ -2077,7 +2080,7 @@ $('taskClose').onclick = closeTask; $('taskScrim').onclick = closeTask;
 
 function photoHtml(url, thumb){
   if(thumb) return `<div class="tphoto"><img src="${thumb}" alt=""></div>`;
-  if(/^https?:/.test(url || '')) return `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(t('openPhoto'))}</a>`;
+  if(/^(https?|fbphoto):/.test(url || '')) return `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(t('openPhoto'))}</a>`;
   if(String(url || '').indexOf('local:') === 0) return `<small class="tcount">${esc(t('photoLocal'))}</small>`;
   return '';
 }

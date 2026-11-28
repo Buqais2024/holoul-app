@@ -3,11 +3,11 @@
 // - Fonts are kept on the phone after the first visit.
 // - Android: uploads waiting changes in the background, even after the app is closed (Background Sync).
 // - Phone notifications: new task assigned / task done (Web Push).
-importScripts('sync.js?v=25');
+importScripts('firebase/config.js?v=26', 'sync.js?v=26');
 
-const CACHE = 'holoul-v25';
+const CACHE = 'holoul-v26';
 const FONTS = 'holoul-fonts';
-const SHELL = ['./', 'index.html', 'sync.js?v=25', 'dash.js?v=25', 'qr.js?v=25', 'manifest.json', 'icon.svg', 'icon-512.png', 'apple-touch-icon.png', 'badge-96.png'];
+const SHELL = ['./', 'index.html', 'sync.js?v=26', 'dash.js?v=26', 'qr.js?v=26', 'firebase/config.js?v=26', 'firebase/fbapi.js?v=26', 'firebase/fbload.js?v=26', 'manifest.json', 'icon.svg', 'icon-512.png', 'apple-touch-icon.png', 'badge-96.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)
@@ -27,7 +27,8 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.origin === location.origin) {
     e.respondWith(cacheFirst(e, req.mode === 'navigate' ? 'index.html' : req));
-  } else if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
+  } else if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com'
+             || (url.hostname === 'www.gstatic.com' && url.pathname.indexOf('/firebasejs/') === 0)) {   // fonts, and the Firebase SDK (fixed version)
     e.respondWith(caches.open(FONTS).then(c => c.match(req).then(hit => hit || fetch(req).then(r => {
       if (r && (r.ok || r.type === 'opaque')) c.put(req, r.clone());
       return r;

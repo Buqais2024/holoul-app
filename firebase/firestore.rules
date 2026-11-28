@@ -244,14 +244,14 @@ service cloud.firestore {
 
     // Numbering (T-0001, R-0001, TP-001): only ever one step up.
     match /counters/{name} {
-      allow get: if authed();
+      allow get: if authed() || (name == 'requests' && publicOn());
       allow create: if request.resource.data.keys().hasOnly(['n']) && request.resource.data.n == 1 && countRight(name);
       allow update: if request.resource.data.keys().hasOnly(['n']) && request.resource.data.n == resource.data.n + 1 && countRight(name);
     }
     function countRight(name) {
       // tasks: also operators (fault work orders) and readers (limit work orders); the task rules decide what they may create
       return (name == 'tasks' && (can('tasks') || (authed() && (me().equipment != '' || readsPages()))))
-        || (name in ['requests', 'downtime', 'runs'] && authed()) || (name in ['templates', 'limits', 'procedures', 'timeOff', 'rules'] && isManager())
+        || (name in ['requests', 'downtime', 'runs'] && authed()) || (name == 'requests' && publicOn()) || (name in ['templates', 'limits', 'procedures', 'timeOff', 'rules'] && isManager())
         || (name in ['vendors', 'purchaseOrders'] && can('spares'));
     }
 
@@ -532,6 +532,56 @@ service cloud.firestore {
         && request.resource.data.laborRate is number && request.resource.data.laborRate >= 0 && request.resource.data.laborRate <= 100000
         && request.resource.data.downtimeRate is number && request.resource.data.downtimeRate >= 0 && request.resource.data.downtimeRate <= 100000
         && request.resource.data.publicForm is bool;
+    }
+
+    // ================= phase 6: public fault form (no account) =================
+
+    // Switched on by the supervisor (settings/app.publicForm; public/form mirrors it for the form to read).
+    function publicOn() {
+      return exists(/databases/$(db)/documents/settings/app) && get(/databases/$(db)/documents/settings/app).data.get('publicForm', false) == true;
+    }
+    // the hour of the server clock, given by the phone as a number and checked here
+    function thisHour(h) {
+      return h is int && request.time >= timestamp.value(h * 3600000) && request.time < timestamp.value((h + 1) * 3600000);
+    }
+    function ratePath(k) { return /databases/$(db)/documents/publicRate/$(k); }
+    function pad4(n) { return n < 10 ? '000' + string(n) : n < 100 ? '00' + string(n) : n < 1000 ? '0' + string(n) : string(n); }
+    // one more on an hourly counter, within its limit
+    function bumped(k, max) {
+      return getAfter(ratePath(k)).data.n <= max
+        && getAfter(ratePath(k)).data.n == (exists(ratePath(k)) ? get(ratePath(k)).data.n : 0) + 1;
+    }
+    match /public/form {
+      allow get: if true;
+      allow create, update: if isManager() && request.resource.data.keys().hasOnly(['on']) && request.resource.data.on is bool;
+    }
+    // one machine by its number: number, name and line only; never listed
+    match /publicAssets/{key} {
+      allow get: if publicOn() || authed();
+      allow list: if can('equipment');                     // keeping it in step with the equipment
+      allow create, update: if can('equipment') && request.resource.data.keys().hasOnly(['no', 'name', 'line']);
+      allow delete: if can('equipment');
+    }
+    // hourly counters: "h<hour>" (all reports) and "h<hour>_<machine>"
+    match /publicRate/{k} {
+      allow get: if publicOn();
+      allow create, update: if publicOn() && request.resource.data.keys().hasOnly(['n', 'hour'])
+        && request.resource.data.n == (resource == null ? 1 : resource.data.n + 1) && thisHour(request.resource.data.hour)
+        && (k == 'h' + string(request.resource.data.hour) || k.matches('^h' + string(request.resource.data.hour) + '_.+$'));
+    }
+    // a report from the open form: one more request, numbered, counted, never Urgent
+    match /requests/{id} {
+      allow create: if publicOn() && request.resource.data.by == '(public)'
+        && id == 'R-' + pad4(getAfter(/databases/$(db)/documents/counters/requests).data.n) && request.resource.data.id == id
+        && request.resource.data.status == 'Pending' && request.resource.data.urgency in ['Low', 'Normal', 'High']
+        && request.resource.data.decidedBy == '' && request.resource.data.order == '' && request.resource.data.photo == ''
+        && request.resource.data.keys().hasOnly(['id', 'created', 'by', 'name', 'title', 'details', 'assetNo', 'asset', 'urgency',
+                                                 'photo', 'status', 'decidedBy', 'decided', 'note', 'order', 'assetKey', 'hour', 'createdAt'])
+        && str(request.resource.data.title, 140) && request.resource.data.title.size() >= 4 && str(request.resource.data.details, 600)
+        && str(request.resource.data.name, 60) && str(request.resource.data.assetKey, 60) && request.resource.data.createdAt == request.time
+        && thisHour(request.resource.data.hour)
+        && bumped('h' + string(request.resource.data.hour), 20)
+        && bumped('h' + string(request.resource.data.hour) + '_' + request.resource.data.assetKey, 4);
     }
 
     // everything else: closed

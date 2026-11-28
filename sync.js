@@ -86,8 +86,26 @@
   const netErr = m => Object.assign(new Error(m), { net: true });
   const authErr = () => Object.assign(new Error('Session expired — please sign in again'), { auth: true });
 
+  /* Firebase version (firebase/config.js set): the backend runs in this page (firebase/fbapi.js) and talks to Firestore.
+   * Same answers as Code.gs. No connection, or no answer in time, is a network error like today, so the change stays in
+   * the outbox and is sent again later — every change is safe to send twice (same reading, same day, same photo id). */
+  const withLimit = (p, ms) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(netErr('Timed out')), ms);
+    p.then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
+  });
+  async function fbPost(body, ms) {
+    // the service worker cannot load the Firebase SDK: it leaves the upload to the open page
+    if (!g.HoloulFBReady) throw netErr('Waiting for the app');
+    const fb = await withLimit(g.HoloulFBReady, 20000).catch(() => { throw netErr('The app could not start Firebase'); });
+    if (g.navigator && g.navigator.onLine === false && body.action !== 'publicAsset') throw netErr('No connection');
+    const r = await withLimit(fb.call(body), ms || TIMEOUT.read);
+    if (r && r.ok === false && /^No connection/.test(r.error || '')) throw netErr(r.error);
+    return r;
+  }
+
   /** POST with a time limit. Any network trouble -> error with .net = true. */
   async function post(body, ms) {
+    if (g.HOLOUL_FIREBASE) return fbPost(body, ms);
     const ctl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctl ? setTimeout(() => ctl.abort(), ms || TIMEOUT.read) : 0;
     let text;
@@ -187,6 +205,7 @@
   async function flushNow() {
     let session = await kv.get('session');
     if (!session || !session.user) return { ok: true, idle: true };
+    if (g.HOLOUL_FIREBASE && !g.HoloulFBReady) return { ok: true, idle: true };   // service worker, Firebase version: the page uploads
     const me = session.user.username;
     const ops = (await outbox.all()).filter(o => !o.failed && o.username === me);
     if (!ops.length) { setState({ busy: false, offline: false }); return { ok: true }; }
@@ -294,5 +313,5 @@
   }
 
   g.HoloulSync = { API_URL, TIMEOUT, kv, outbox, post, api, flush, on, emit, stats, saveSession, relogin, setMemCred,
-                   rememberAuth, offlineAuth, state: () => Object.assign({}, state) };
+                   rememberAuth, offlineAuth, state: () => Object.assign({}, state), firebase: !!g.HOLOUL_FIREBASE };
 })(typeof self !== 'undefined' ? self : this);

@@ -51,7 +51,7 @@ every rule that protects data in `Code.gs` (`withUser`, `isManager`, permission 
 5. **PM, dashboard & reports** — repeating tasks and automation cycle, PM calendar / compliance, dashboard,
    reports and cost per machine (CSV download). ← *done*
 6. **Public fault form, wiring and cutover** — switch in `sync.js`, Firebase Hosting or GitHub Pages, import live data,
-   retire Apps Script.
+   retire Apps Script. ← *built and tested; the cutover itself is in `CUTOVER.md` (needs the real project)*
 
 Each phase ships with its tests (Firestore + Auth emulators, `firebase/test`).
 
@@ -162,3 +162,30 @@ finished job; title, assignee, flags and approval are the supervisor's.
   available in this version (Spark has no server to send mail).
 - Equipment history for someone with the equipment right who is not a manager lists only the work orders they made
   (the rules do not let them read the others).
+
+## Phase 6: how the screens use Firebase
+
+- `firebase/config.js` decides the backend: `null` = Apps Script (today, the live app is unchanged), or the
+  `firebaseConfig` of the project. It is loaded by the page and the service worker.
+- `firebase/fbload.js` (a module) loads the Firebase SDK 11.10.0 from gstatic (cached by the service worker for offline
+  use), builds `fbapi.js` with a persistent local cache, and resolves `window.HoloulFBReady`. It also adds: the
+  first-time setup card under the sign-in form, "Import from the old app" in Settings (supervisors), a viewer for
+  `fbphoto:` / `fbvoice:` links, and signs out of Firebase when the app signs out.
+- `sync.js` `post()` calls `fbapi.js` instead of Apps Script when the config is set. Offline, or no answer in time, is
+  a network error as before, so the outbox keeps the change; every change is safe to send twice. The service worker
+  does not upload in the Firebase version (it cannot load the SDK); the open page does.
+- `index.html` / `dash.js`: only the link checks changed (`/^(https?|fbphoto):/`), plus the script tags. Version v26.
+- **Public fault form**: `publicAssets/{no}` (number, name, line; one at a time, never listed), `public/form` (on/off
+  for the form to read), `publicRate/h<hour>` and `h<hour>_<machine>` (hourly counters the rules check: 20 in all,
+  4 per machine; the hour is checked against the server clock). A visitor needs no account. No per-phone limit and no
+  instant message to managers (a visitor may not write to anyone's inbox): managers see the pending count.
+- Push actions answer that phone notifications are not available; the app hides the switch (no push key).
+
+## Collections (phase 6)
+
+| Path | Fields |
+|---|---|
+| `public/form` | on — readable by anyone |
+| `publicAssets/{no}` | no, name, line — one at a time while the form is on |
+| `publicRate/{h<hour>[_<machine>]}` | n, hour |
+| `requests/{R-0001}` (+ `assetKey`, `hour`) | a report from the open form: by "(public)", never Urgent |

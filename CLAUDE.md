@@ -31,7 +31,7 @@ strings are English-only unless asked otherwise.
 3. Backend and frontend ship **together** — a frontend that calls a route the deployed backend
    lacks is a broken app.
 4. Bump the version in **both** places when shipping: `CACHE` in `sw.js` and every `?v=N`
-   query string in `index.html` and `sw.js`. Current: **v25**, backend **20**.
+   query string in `index.html` and `sw.js`. Current: **v26** on this branch (v25 is live), backend **20**.
 
 ## Deploy procedure (Muaz does this, after approving)
 
@@ -109,16 +109,23 @@ only the basics (users, equipment, spare parts); old tasks and readings stay in 
 Plan, phases and data model: `firebase/PLAN.md`. Phase 1 (sign-in, employees, equipment, spares, photos,
 export/import), phase 2 (work orders, requests, comments, templates, in-app inbox), phase 3 (reading pages,
 daily checks, meters, downtime, reading limits), phase 4 (stock movements, vendors, purchase orders, procedures,
-shifts / time off / schedule) and phase 5 (repeating tasks, the daily run, PM calendar / compliance, dashboard,
-reports with CSV, settings, cost per machine) are built and tested; not wired into the UI yet (phase 6 — see
-"Notes for phase 6" in PLAN.md).
+shifts / time off / schedule), phase 5 (repeating tasks, the daily run, PM calendar / compliance, dashboard,
+reports with CSV, settings, cost per machine) and phase 6 (public fault form, the screens wired to Firebase) are
+built and tested. Switched off: `firebase/config.js` is `null`, so the app still runs on Apps Script. The cutover
+(real project, config, setup, export / import) is `firebase/CUTOVER.md`, written for Muaz in Arabic.
+
+- `firebase/config.js` — `null` = Apps Script; the project's `firebaseConfig` = Firebase. Loaded by page and service worker.
+- `firebase/fbload.js` — module: loads the SDK from gstatic, builds fbapi, adds setup card / import / media viewer.
+- `sync.js` `post()` routes to fbapi when the config is set (see "Phase 6" in PLAN.md).
 
 - `firebase/fbapi.js` — the backend running in the browser; same action names and answers as `Code.gs`.
 - `firebase/firestore.rules` — the security boundary (no server). Every new action needs its rules + raw-write tests.
 - `firebase/export.gs` — read-only exporter, added as a second file to the Apps Script project at cutover.
 - Tests: `cd firebase/test && npm install && npm test` (Firestore + Auth emulators, project `demo-holoul`).
   Suites: `api.test.mjs` (phase 1), `tasks.test.mjs` (phase 2), `readings.test.mjs` (phase 3), `stock.test.mjs`
-  (phase 4), `pm.test.mjs` (phase 5; moves the app clock with `device({ now })`); shared plumbing in
+  (phase 4), `pm.test.mjs` (phase 5; moves the app clock with `device({ now })`), `public.test.mjs` (phase 6).
+  `npm run test:browser`: `browser.test.mjs` (the real pages in Chromium on Firebase, SDK served from node_modules)
+  and `browser.gas.test.mjs` (config `null`: still Apps Script, via `test/server.js`). Shared plumbing in
   `helpers.mjs`. Rule mutants should each fail a suite. Never edit `firestore.rules` to make a mutant: write it to
   `mutant.rules` with a `mutant.json` config pointing at it (both git-ignored), so a killed run leaves the real rules intact.
 

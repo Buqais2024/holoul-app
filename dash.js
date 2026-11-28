@@ -745,7 +745,7 @@
     const open = tasks.filter(x => x.status === 'Open' || x.status === 'In progress');
     const last = done.map(x => String(x.done).slice(0, 10)).sort().pop();
     const rows = tasks.map(x => {
-      const photo = /^https?:/.test(x.donePhoto || '') ? ` <a href="${esc(x.donePhoto)}" target="_blank" rel="noopener">${esc(t('openPhoto'))}</a>` : '';
+      const photo = /^(https?|fbphoto):/.test(x.donePhoto || '') ? ` <a href="${esc(x.donePhoto)}" target="_blank" rel="noopener">${esc(t('openPhoto'))}</a>` : '';
       const where = [x.line, x.location].filter(Boolean).join(' · ');
       const ev = eqOpen[x.id] ? `<tr class="evrow"><td colspan="6"><div class="evlist">${(x.events || []).map(v =>
         `<div><b>${esc(fmtStamp(v.at))}</b> · ${esc(evLabel(v.action))}${v.by ? ' · ' + esc(nameOf(v.by)) : ''}${v.note ? ` <span class="mini">— ${esc(v.note)}</span>` : ''}</div>`).join('') || '<span class="mini">—</span>'}</div></td></tr>` : '';
@@ -1454,7 +1454,7 @@
   }
   const rqCard = (q, mgr) => `<div class="rprow" style="align-items:flex-start"><div><b>${esc(q.title)}</b> <span class="chip prio ${esc(q.urgency)}">${esc(t('prio.' + q.urgency))}</span>
       <small>${esc(q.id)} · ${esc(t('rqBy', { n: q.name }))}${q.by === '(public)' ? ' <span class="chip">' + esc(t('rqPublic')) + '</span>' : ''} · ${esc(fmtStamp(q.created))}${q.asset ? ' · ' + esc(q.asset) + (q.assetNo ? ' (' + esc(q.assetNo) + ')' : '') : ''}</small>
-      ${q.details ? `<div class="tdesc" style="margin:4px 0">${esc(q.details)}</div>` : ''}${/^https:/.test(q.photo || '') ? `<a class="btn" href="${esc(q.photo)}" target="_blank" rel="noopener">${svg('photo')}<span>${esc(t('rqPhotoLink'))}</span></a>` : ''}
+      ${q.details ? `<div class="tdesc" style="margin:4px 0">${esc(q.details)}</div>` : ''}${/^(https:|fbphoto:)/.test(q.photo || '') ? `<a class="btn" href="${esc(q.photo)}" target="_blank" rel="noopener">${svg('photo')}<span>${esc(t('rqPhotoLink'))}</span></a>` : ''}
       <div class="mini"><span class="chip">${esc(t(rqStatusKey(q.status)))}</span>${q.order ? ' ' + esc(t('rqOrder', { id: q.order })) : ''}${q.note ? ' — ' + esc(q.note) : ''}</div></div>
       ${mgr && q.status === 'Pending' ? `<div class="dact" style="flex-direction:column"><button type="button" class="btn pri" data-rqa="${esc(q.id)}">${esc(t('rqApprove'))}</button><button type="button" class="ghostbtn" data-rqd="${esc(q.id)}">${esc(t('rqDecline'))}</button></div>` : ''}</div>`;
   function requestsView() {
@@ -2183,7 +2183,7 @@
     </div>`;
   }
   function linkify(s) {
-    return esc(s).replace(/(https?:\/\/[^\s)]+)/g, u => `<a href="${u}" target="_blank" rel="noopener">${esc(t('openPhoto'))}</a>`);
+    return esc(s).replace(/(https?:\/\/[^\s)]+|fbphoto:[\w-]+)/g, u => `<a href="${u}" target="_blank" rel="noopener">${esc(t('openPhoto'))}</a>`);
   }
 
   /* ---------- tasks board ---------- */
@@ -2323,7 +2323,7 @@
       <dl class="tinfo">${info.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${b}</dd>`).join('')}</dl>
       ${x.details ? `<div class="tdesc">${esc(x.details)}</div>` : ''}
       ${x.doneNote ? `<dl class="tinfo"><dt>${esc(t('doneNoteLabel'))}</dt><dd></dd></dl><div class="tdesc">${esc(x.doneNote)}</div>` : ''}
-      ${/^https?:/.test(x.donePhoto || '') ? `<p style="margin-bottom:12px"><a class="btn" href="${esc(x.donePhoto)}" target="_blank" rel="noopener">${svg('photo')}<span>${esc(t('openPhoto'))}</span></a></p>` : ''}
+      ${/^(https?|fbphoto):/.test(x.donePhoto || '') ? `<p style="margin-bottom:12px"><a class="btn" href="${esc(x.donePhoto)}" target="_blank" rel="noopener">${svg('photo')}<span>${esc(t('openPhoto'))}</span></a></p>` : ''}
       ${x.signed ? `<p class="mini"><b>${esc(t('sgDone'))}</b></p><div id="dSig"></div>` : ''}${x.procedure ? `<div id="dProc"><small>${esc(t('prcTitle'))}: ${esc(x.procedure)}</small></div>` : ''}
       <div class="tact"><div class="dact"><button type="button" class="ghostbtn" id="dParts">${esc(t('woPartsBtn'))}</button><button type="button" class="ghostbtn" id="dComments">${esc(t('cmBtn'))}</button></div>${actions}</div>`, x.id);
     const on = (i, fn) => { const el = $(i); if (el) el.onclick = fn; };

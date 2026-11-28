@@ -189,6 +189,8 @@
     /* ---------- who is signed in ---------- */
 
     async function currentUser() {
+      // after a reload Firebase restores the signed-in account a moment later: wait for it
+      if (typeof auth.authStateReady === 'function') { try { await auth.authStateReady(); } catch (err) { /* offline: use what is there */ } }
       const a = auth.currentUser;
       if (!a || !a.email) return null;
       const username = a.email.split('@')[0];
@@ -422,9 +424,15 @@
       if (oldKey && oldKey !== newKey) await movePhotos('equipment', oldKey, newKey, user);
       const b = writeBatch(db);
       b.set(r, data);
+      mirrorAsset(b, old, data);
       await b.commit();
       if (f.photo) await savePhoto(user, 'equipment', newKey, 'main', f.photo);
       return { ok: true, row: r.id, key: newKey, auto };
+    }
+    /** The public fault form may look up one machine by its number: publicAssets/<no> holds only number, name and line. */
+    function mirrorAsset(b, old, now) {
+      if (old && old.no && (!now || old.no !== now.no || now.status === 'Deleted')) b.delete(ref('publicAssets', safeKey(old.no)));
+      if (now && now.no && now.status !== 'Deleted') b.set(ref('publicAssets', safeKey(now.no)), { no: now.no, name: now.name, line: now.line || '' });
     }
 
     async function setStatus(coll, id, status, user) {
@@ -439,7 +447,24 @@
     }
     async function equipmentStatus(user, row, status) {
       if (!canEditEquipment(user)) throw new Error('You do not have permission to change equipment');
-      return setStatus('equipment', row, status, user);
+      const out = await setStatus('equipment', row, status, user);
+      const e = (await getDoc(ref('equipment', String(row)))).data();
+      const b = writeBatch(db);
+      mirrorAsset(b, e, e);
+      await b.commit();
+      return out;
+    }
+    /** All of it again (after an import, or when the supervisor switches the public form on). */
+    async function rebuildPublicAssets() {
+      const want = {};
+      (await getDocs(collection(db, 'equipment'))).docs.map(d => d.data()).filter(e => e.no && e.status !== 'Deleted')
+        .forEach(e => { want[safeKey(e.no)] = { no: e.no, name: e.name, line: e.line || '' }; });
+      const have = (await getDocs(collection(db, 'publicAssets'))).docs;
+      let b = writeBatch(db), n = 0;
+      const step = async () => { if (++n === 400) { await b.commit(); b = writeBatch(db); n = 0; } };
+      for (const d of have) if (!want[d.id]) { b.delete(d.ref); await step(); }
+      for (const k of Object.keys(want)) { b.set(ref('publicAssets', k), want[k]); await step(); }
+      if (n) await b.commit();
     }
 
     /* ---------- spare parts ---------- */
@@ -2745,7 +2770,9 @@
       if (f.publicForm !== undefined) s.publicForm = !!f.publicForm;
       const b = writeBatch(db);
       b.set(ref('settings', 'app'), Object.assign({}, s, stamp(user)));
+      b.set(ref('public', 'form'), { on: s.publicForm });   // what the form itself may read (the rates stay private)
       await b.commit();
+      if (f.publicForm) await rebuildPublicAssets();
       return settingsGet(user);
     }
     /** Cost per machine for a period: parts used on its work orders, labor hours × the rate, downtime hours × the rate.
@@ -2810,6 +2837,53 @@
                totals: { parts: sum('parts'), labor: sum('labor'), downCost: sum('downCost'), total: sum('total'), hours: sum('hours'), downHours: sum('downHours') } };
     }
 
+    /* ================= phase 6: public fault form (no account), phone pushes ================= */
+
+    const PUBLIC_BY = '(public)';
+    const thisHour = () => Math.floor(Date.now() / 3600000);   // the rules check it against the server clock
+    async function publicIsOn() {
+      try { const s = await getDoc(ref('public', 'form')); return s.exists() && s.data().on === true; } catch (err) { return false; }
+    }
+    async function publicAsset(f) {
+      if (!(await publicIsOn())) throw new Error('The fault form is switched off');
+      const s = await getDoc(ref('publicAssets', safeKey(clean(f && f.no, 60)) || '-'));
+      if (!s.exists()) throw new Error('Machine not found');
+      return { ok: true, asset: { no: s.data().no, name: s.data().name, line: s.data().line } };
+    }
+    /** Anyone with the link can report a fault; it lands in the request inbox as "(public)". Spam protection without a
+     *  server: the supervisor must switch it on, a hidden field bots fill in, at most 20 an hour in total and 4 an hour per
+     *  machine (counters the rules check), and an open form cannot claim Urgent. */
+    async function publicReport(f) {
+      f = f || {};
+      if (!(await publicIsOn())) throw new Error('The fault form is switched off');
+      if (String(f.website || '').trim()) return { ok: true, id: 'R-0000' };        // honeypot: look successful, store nothing
+      const title = clean(f.title, 140);
+      if (title.length < 4) throw new Error('Describe the problem in a few words');
+      const no = clean(f.assetNo, 60);
+      let asset = null;
+      if (no) { const s = await getDoc(ref('publicAssets', safeKey(no))); if (s.exists()) asset = s.data(); }
+      const machine = asset ? asset.name : clean(f.asset, 80);
+      if (machine.length < 2) throw new Error('Say which machine it is');
+      const urgency = PRIORITIES.indexOf(f.urgency) >= 0 && f.urgency !== 'Urgent' ? f.urgency : 'Normal';
+      const akey = safeKey(asset ? asset.no : lc(machine)).slice(0, 60), hour = thisHour(), hk = 'h' + hour;
+      const tooMany = 'Too many reports right now. Please call the supervisor, or try again in an hour.';
+      const id = await runTransaction(db, async tx => {
+        const c = await tx.get(ref('counters', 'requests')), all = await tx.get(ref('publicRate', hk)), one = await tx.get(ref('publicRate', hk + '_' + akey));
+        const nAll = (all.exists() ? all.data().n : 0) + 1, nOne = (one.exists() ? one.data().n : 0) + 1;
+        if (nAll > 20 || nOne > 4) throw new Error(tooMany);
+        const n = (c.exists() ? c.data().n : 0) + 1, id = 'R-' + String(n).padStart(4, '0');
+        tx.set(ref('counters', 'requests'), { n });
+        tx.set(ref('publicRate', hk), { n: nAll, hour });
+        tx.set(ref('publicRate', hk + '_' + akey), { n: nOne, hour });
+        tx.set(ref('requests', id), { id, created: nowText(), by: PUBLIC_BY, name: clean(f.name, 60) || 'Not signed in', title, details: clean(f.details, 600),
+          assetNo: asset ? asset.no : '', asset: machine, urgency, photo: '', status: 'Pending', decidedBy: '', decided: '', note: '', order: '',
+          assetKey: akey, hour, createdAt: serverTimestamp() });
+        return id;
+      });
+      return { ok: true, id };
+    }
+    const NO_PUSH = 'Phone notifications are not available in this version — new work shows in the app';
+
     /* ---------- one-time import of the basics (file made by export.gs) ---------- */
 
     /** Users (with their current PINs), equipment, spare parts and photos. Safe to run again:
@@ -2867,6 +2941,7 @@
       report.equipment = await putAll('equipment', (data.equipment || []).map((e, i) => ['X' + String(e.row || i + 2).padStart(5, '0'), {
         name: clean(e.name, 120) || 'Equipment', no: clean(e.no, 60), line: clean(e.line, 80) || clean(e.cat, 80) || 'General',
         loc: clean(e.loc, 40), cat: clean(e.cat, 80), status: e.deleted ? 'Deleted' : 'Active', auto: clean(e.auto, 500), seq: i + 1 }]));
+      await rebuildPublicAssets();
       tell('Spare parts');
       const sp = data.spares || {};
       report.spares = await putAll('spares', (sp.electrical || []).filter(p => clean(p.no, 60)).map((p, i) => ['XE' + String(p.row || i + 2).padStart(5, '0'), {
@@ -3092,6 +3167,12 @@
       settings: () => withUser(u => settingsGet(u)),
       settingsSave: b => withUser(u => settingsSave(u, b.settings)),
       costReport: b => withUser(u => costReport(u, b)),
+      // phase 6: the public fault form needs no account; Spark cannot send phone pushes
+      publicAsset: b => publicAsset(b),
+      publicReport: b => publicReport(b),
+      pushSubscribe: () => withUser(async () => ({ ok: false, error: NO_PUSH })),
+      pushUnsubscribe: () => withUser(async () => ({ ok: true })),
+      pushTest: () => withUser(async () => ({ ok: true, devices: 0, sent: 0 })),
       /** Many queued changes from a phone in one go; each gets its own answer (as syncOps in Code.gs). */
       sync: b => withUser(async u => {
         if (!Array.isArray(b.ops)) throw new Error('No changes sent');
