@@ -22,6 +22,13 @@
     { label: 'Semi-annual', key: 'semiannual' }, { label: 'Yearly', key: 'yearly' }
   ];
   const PHOTO_SLOTS = ['main', 'extra1', 'extra2'];
+  const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'];
+  const PRIORITY_RANK = { Urgent: 0, High: 1, Normal: 2, Low: 3 };
+  const CATEGORIES = ['', 'Mechanical', 'Electrical', 'Cleaning', 'Safety', 'Other'];
+  const TASK_LINKS = ['', 'Amp Rec', 'Vibration Rec', 'Thermo Rec', 'Bobcat', 'Forklift'];
+  const STATUS_RANK = { 'In progress': 0, 'Open': 1, 'Done': 2, 'Cancelled': 3 };
+  const PHOTO_REF = /^fbphoto:[A-Za-z0-9_-]{1,120}$/;    // a photo kept in Firestore (uploads/<id>)
+  const VOICE_REF = 'fbvoice:';
   const MAIL_DOMAIN = 'holoul.app';
   const PIN_PREFIX = 'holoul-';         // Firebase passwords need 6+ characters; PINs are 4–8 digits
   const TZ = 'Asia/Riyadh';
@@ -70,6 +77,33 @@
   }
   function todayIso(now) {
     return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  }
+  /** "yyyy-MM-dd HH:mm" in Riyadh time, like nowText() in Code.gs. */
+  function stampText(d) {
+    const p = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d);
+    const v = t => p.filter(x => x.type === t)[0].value;
+    return v('year') + '-' + v('month') + '-' + v('day') + ' ' + v('hour') + ':' + v('minute');
+  }
+  const cleanDate = s => { s = String(s || '').trim(); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''; };
+  const yes = v => v === true || v === 'Yes' || v === 'true';
+  /** Labor hours: 0–999, quarter-hour steps; '' when not given. */
+  function cleanHours(v) {
+    if (v == null || String(v).trim() === '') return '';
+    const n = Number(String(v).replace(',', '.'));
+    if (!isFinite(n) || n < 0 || n > 999) throw new Error('Hours must be between 0 and 999');
+    return String(Math.round(n * 4) / 4);
+  }
+  function cleanSignature(v) {
+    if (v == null || v === '') return '';
+    const x = String(v);
+    if (!/^data:image\/png;base64,[A-Za-z0-9+\/=]+$/.test(x)) throw new Error('The signature is not a valid image');
+    if (x.length > 45000) throw new Error('The signature is too large');
+    return x;
+  }
+  function sortTasks(list) {
+    return list.sort((a, b) => (STATUS_RANK[a.status] - STATUS_RANK[b.status]) || (PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority])
+      || String(a.due || '9999').localeCompare(String(b.due || '9999')) || String(b.created).localeCompare(String(a.created)));
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -464,6 +498,460 @@
       return { ok: true };
     }
 
+    /* ================= phase 2: work orders ================= */
+
+    const nowText = () => stampText(now());
+    /** Time an action happened on the phone (earlier when it was offline; never in the future). */
+    function actionTime(at) {
+      const d = at ? new Date(at) : now();
+      return stampText(isNaN(d) || d.getTime() > now().getTime() + 5 * 60e3 ? now() : d);
+    }
+    const taskStamp = me => ({ updated: nowText(), updatedAt: serverTimestamp(), updatedBy: me.username });
+    const equipLabel = t => (t.equipmentNo && t.equipmentNo !== t.equipment ? t.equipment + ' (' + t.equipmentNo + ')' : t.equipment || '');
+
+    /** Next number of a sequence (T-0001, R-0001, TP-001). Needs a connection, like every create in Code.gs. */
+    async function nextNo(tx, name) {
+      const r = ref('counters', name), s = await tx.get(r);
+      const n = (s.exists() ? s.data().n : 0) + 1;
+      tx.set(r, { n });
+      return n;
+    }
+
+    /** A message for someone's in-app inbox (Spark has no server to send phone pushes). */
+    function notify(b, me, username, msg) {
+      if (!username || lc(username) === lc(me.username)) return;
+      const m = { kind: msg.kind, id: String(msg.id || ''), title: clean(msg.title, 140), by: clean(msg.by, 80), from: me.username, at: serverTimestamp() };
+      ['equipment', 'priority', 'status', 'order', 'text'].forEach(k => { if (msg[k] != null) m[k] = clean(msg[k], 140); });
+      b.set(doc(collection(db, 'inbox', lc(username), 'items')), m);
+    }
+    let histSeq = 0;
+    function addHistory(b, id, action, me, note) {
+      histSeq = Math.max(histSeq + 1, now().getTime());   // keeps the order of several entries made in the same moment
+      b.set(doc(collection(db, 'tasks', id, 'history')), { at: nowText(), ms: histSeq, action: clean(action, 200), by: me.username, note: clean(note, 2100) });
+    }
+
+    function taskOut(t) {
+      return { id: t.id, created: t.created, createdBy: t.createdBy, creatorName: t.creatorName, assignee: t.assignee, assigneeName: t.assigneeName,
+               title: t.title, details: t.details || '', equipment: t.equipment || '', priority: t.priority || 'Normal', due: t.due || '',
+               link: t.link || '', status: t.status || 'Open', started: t.started || '', done: t.done || '', doneNote: t.doneNote || '',
+               donePhoto: t.donePhoto || '', updated: t.updated || '', equipmentNo: t.equipmentNo || '', line: t.line || '', location: t.location || '',
+               category: t.category || '', needNote: !!t.needNote, needPhoto: !!t.needPhoto, approval: t.approval || '', approvalBy: t.approvalBy || '',
+               hours: t.hours || '', source: t.source || '', assets: t.assets || [], needSignature: !!t.needSignature, signed: !!t.signed,
+               procedure: t.procedure || '' };
+    }
+    async function findTask(id, user) {
+      let s;
+      try { s = await getDoc(ref('tasks', clean(id, 20) || '-')); }
+      catch (err) { if (friendly(err) === 'You do not have permission for this') throw new Error('This task is assigned to someone else'); throw err; }
+      if (!s.exists()) throw new Error('Task not found');
+      return s.data();
+    }
+    async function assignableOne(username) {
+      if (!username) return null;
+      const s = await getDoc(ref('users', lc(username)));
+      const u = s.exists() ? s.data() : null;
+      return u && u.active && !u.renamedTo && ASSIGNABLE_ROLES.indexOf(u.role) >= 0 ? u : null;
+    }
+    async function assetByNo(no) {
+      const want = lc(no);
+      return (await equipmentList(false)).filter(e => e.no && lc(e.no) === want)[0] || null;
+    }
+    /** Extra assets on a work order (besides the main one): up to 8, each looked up by number. */
+    async function cleanAssets(list, t) {
+      if (!Array.isArray(list)) throw new Error('Assets must be a list');
+      const out = [], seen = {}; seen[lc(t.equipmentNo)] = true;
+      const all = await equipmentList(false);
+      for (const x of list) {
+        const no = clean(x && x.no, 60);
+        if (!no || seen[lc(no)]) continue;
+        seen[lc(no)] = true;
+        const found = all.filter(e => e.no && lc(e.no) === lc(no))[0];
+        out.push({ no, name: found ? found.name : clean(x.name, 120) || no });
+      }
+      if (out.length > 8) throw new Error('At most 8 extra assets');
+      return out;
+    }
+    /** Optional fields shared by create / edit (only the ones sent are touched). */
+    async function applyTaskExtras(t, f, isNew) {
+      if (f.category != null) t.category = CATEGORIES.indexOf(f.category) >= 0 ? f.category : '';
+      if (f.needNote != null) t.needNote = yes(f.needNote);
+      if (f.needPhoto != null) t.needPhoto = yes(f.needPhoto);
+      if (f.needSignature != null && t.status !== 'Done') t.needSignature = yes(f.needSignature);
+      if (f.assets != null && t.status !== 'Done') t.assets = await cleanAssets(f.assets, t);
+      if (f.procedure != null && t.status !== 'Done') {
+        const pid = clean(f.procedure, 20);
+        if (pid) {
+          let ok = false;
+          try { const p = await getDoc(ref('procedures', pid)); ok = p.exists() && p.data().active !== false; } catch (err) { ok = false; }
+          if (!ok) throw new Error('Procedure not found');
+        }
+        t.procedure = pid;
+      }
+      if (f.needApproval != null && (isNew || (t.status !== 'Done' && t.approval !== 'Pending'))) t.approval = f.needApproval ? 'Required' : '';
+    }
+
+    async function myTasks(user) {
+      const since = todayIso(new Date(now().getTime() - 7 * 864e5));
+      const snap = await getDocs(query(collection(db, 'tasks'), where('assignee', '==', user.username)));
+      return sortTasks(snap.docs.map(d => d.data())
+        .filter(t => t.status === 'Open' || t.status === 'In progress' || String(t.updated).slice(0, 10) >= since).map(taskOut));
+    }
+
+    async function taskCreate(user, f) {
+      if (!user.perms.tasks) throw new Error('You do not have permission to create tasks');
+      f = f || {};
+      const title = clean(f.title, 140);
+      if (!title) throw new Error('Enter a task title');
+      const who = await assignableOne(f.assignee);
+      if (!who) throw new Error('Choose who does the task');
+      const t = {
+        created: nowText(), createdBy: user.username, creatorName: user.name, assignee: who.username, assigneeName: who.name,
+        title, details: String(f.details || '').slice(0, 2000), equipment: clean(f.equipment, 120),
+        priority: PRIORITIES.indexOf(f.priority) >= 0 ? f.priority : 'Normal', due: cleanDate(f.due),
+        link: TASK_LINKS.indexOf(f.link || '') >= 0 ? (f.link || '') : '', status: 'Open', started: '', done: '', doneNote: '', donePhoto: '',
+        equipmentNo: clean(f.equipmentNo, 60), line: clean(f.line, 60), location: clean(f.location, 60), category: '', needNote: false,
+        needPhoto: false, approval: '', approvalBy: '', hours: '', source: clean(f.source, 30), assets: [], needSignature: false,
+        signed: false, signedName: '', procedure: '', mentioned: [], ...taskStamp(user)
+      };
+      await applyTaskExtras(t, f, true);
+      const id = await runTransaction(db, async tx => {
+        const id = 'T-' + String(await nextNo(tx, 'tasks')).padStart(4, '0');
+        tx.set(ref('tasks', id), Object.assign(t, { id }));
+        return id;
+      });
+      const b = writeBatch(db);
+      addHistory(b, id, 'Created', user, 'Assigned to ' + who.username);
+      notify(b, user, who.username, { kind: 'assigned', id, title, equipment: equipLabel(t), priority: t.priority, by: user.name });
+      await b.commit();
+      return { ok: true, task: taskOut(t), notified: { devices: 0, sent: 0 }, warning: '' };
+    }
+
+    /** Supervisor changes: edit fields, reassign, cancel, reopen. */
+    async function taskEdit(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change tasks');
+      f = f || {};
+      const t = await findTask(f.id, user);
+      const notes = [];
+      let notifyNew = null;
+      if (f.title != null && String(f.title).trim()) t.title = clean(f.title, 140);
+      if (f.details != null) t.details = String(f.details).slice(0, 2000);
+      if (f.equipment != null) t.equipment = clean(f.equipment, 120);
+      if (f.equipmentNo != null) t.equipmentNo = clean(f.equipmentNo, 60);
+      if (f.line != null) t.line = clean(f.line, 60);
+      if (f.location != null) t.location = clean(f.location, 60);
+      if (f.priority != null && PRIORITIES.indexOf(f.priority) >= 0) t.priority = f.priority;
+      if (f.due != null) t.due = cleanDate(f.due);
+      if (f.link != null && TASK_LINKS.indexOf(f.link) >= 0) t.link = f.link;
+      await applyTaskExtras(t, f, false);
+      if (f.assignee && lc(f.assignee) !== lc(t.assignee)) {
+        const who = await assignableOne(f.assignee);
+        if (!who) throw new Error('Choose who does the task');
+        notes.push('Reassigned ' + t.assignee + ' → ' + who.username);
+        t.assignee = who.username; t.assigneeName = who.name;
+        if (t.status === 'In progress') { t.status = 'Open'; t.started = ''; }
+        notifyNew = who.username;
+      }
+      if (f.status === 'Cancelled' && t.status !== 'Cancelled') { t.status = 'Cancelled'; notes.push('Cancelled'); }
+      if (f.status === 'Open' && (t.status === 'Done' || t.status === 'Cancelled')) {
+        t.status = 'Open'; t.started = ''; t.done = ''; notes.push('Reopened'); notifyNew = notifyNew || t.assignee;
+      }
+      Object.assign(t, taskStamp(user));
+      const b = writeBatch(db);
+      b.set(ref('tasks', t.id), t);
+      addHistory(b, t.id, notes.length ? notes.join('; ') : 'Edited', user, f.note || '');
+      if (notifyNew) notify(b, user, notifyNew, { kind: 'assigned', id: t.id, title: t.title, equipment: equipLabel(t), priority: t.priority, by: user.name });
+      await b.commit();
+      return { ok: true, task: taskOut(t), notified: null, warning: '' };
+    }
+
+    /** Technician: Start / Done (with note + photo + signature). Safe to send again. A plain write, so it also works
+     *  when the phone is offline (Firestore keeps it and sends it later); the rules check every field. */
+    async function taskUpdate(user, f) {
+      f = f || {};
+      const t = await findTask(f.id, user);
+      if (lc(t.assignee) !== lc(user.username) && !isManager(user)) throw new Error('This task is assigned to someone else');
+      if (t.status === 'Cancelled') throw new Error('This task was cancelled');
+      const at = actionTime(f.at);
+      const b = writeBatch(db);
+      if (f.status === 'In progress') {
+        if (t.status !== 'Open') return { ok: true, task: taskOut(t) };
+        t.status = 'In progress'; t.started = at;
+        addHistory(b, t.id, 'Started', user, '');
+      } else if (f.status === 'Done') {
+        if (f.photo && !PHOTO_REF.test(String(f.photo))) throw new Error('The photo is not valid');
+        if (t.status !== 'Done') {
+          const note = String(f.note || '').trim();
+          if (t.needNote && !note) throw new Error('Write what was done before finishing this task');
+          if (t.needPhoto && !f.photo) throw new Error('Add a photo before finishing this task');
+          if (t.procedure) {
+            let done = false;
+            try { done = !(await getDocs(query(collection(db, 'procedureRuns'), where('taskId', '==', t.id)))).empty; } catch (err) { done = false; }
+            if (!done) throw new Error('Complete the procedure before finishing this task');
+          }
+          if (t.needSignature && !f.signature) throw new Error('Get a signature before finishing this task');
+          const sig = cleanSignature(f.signature), hrs = cleanHours(f.hours);
+          t.status = 'Done'; if (!t.started) t.started = at; t.done = at;
+          t.doneNote = String(f.note || '').slice(0, 2000); t.donePhoto = String(f.photo || '');
+          if (hrs !== '') t.hours = hrs;
+          if (sig) {
+            t.signed = true; t.signedName = clean(f.signedName, 60);
+            b.set(ref('signatures', t.id), { data: sig, name: t.signedName, by: user.username, at });
+          }
+          if (t.approval === 'Required') t.approval = 'Pending';
+          addHistory(b, t.id, 'Done', user, t.doneNote + (hrs !== '' ? ' [' + hrs + ' h]' : ''));
+          notify(b, user, t.createdBy, { kind: 'done', id: t.id, title: t.title, by: user.name });
+        } else {
+          if (f.note != null && String(f.note) !== t.doneNote) t.doneNote = String(f.note).slice(0, 2000);
+          if (f.photo) t.donePhoto = String(f.photo);
+          if (f.hours != null && String(f.hours).trim() !== '') t.hours = cleanHours(f.hours);
+        }
+      } else throw new Error('Unknown task status');
+      Object.assign(t, taskStamp(user));
+      b.set(ref('tasks', t.id), t);
+      await b.commit();
+      return { ok: true, task: taskOut(t) };
+    }
+
+    /** Supervisor signs off a finished task, or sends it back (reopens it with a reason). */
+    async function taskApprove(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can approve tasks');
+      f = f || {};
+      const t = await findTask(f.id, user);
+      if (t.status !== 'Done' || t.approval !== 'Pending') throw new Error('This task is not waiting for approval');
+      const note = clean(f.note, 500);
+      const b = writeBatch(db);
+      if (f.approve === false || f.approve === 'false') {
+        if (!note) throw new Error('Write why the task is sent back');
+        Object.assign(t, { status: 'Open', started: '', done: '', approval: 'Required', approvalBy: '' });
+        addHistory(b, t.id, 'Sent back', user, note);
+        notify(b, user, t.assignee, { kind: 'assigned', id: t.id, title: t.title, equipment: equipLabel(t), priority: t.priority, by: user.name });
+      } else {
+        Object.assign(t, { approval: 'Approved', approvalBy: user.username });
+        addHistory(b, t.id, 'Approved', user, note);
+      }
+      Object.assign(t, taskStamp(user));
+      b.set(ref('tasks', t.id), t);
+      await b.commit();
+      return { ok: true, task: taskOut(t) };
+    }
+
+    async function taskHistory(user, id) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see the task history');
+      const snap = await getDocs(collection(db, 'tasks', clean(id, 20) || '-', 'history'));
+      return { ok: true, history: snap.docs.map(d => d.data()).sort((a, b) => (a.ms || 0) - (b.ms || 0) || String(a.at).localeCompare(String(b.at)))
+        .map(h => ({ at: h.at, action: h.action, by: h.by, note: h.note })) };
+    }
+
+    async function taskSignature(user, id) {
+      const t = await findTask(id, user);
+      if (!(isManager(user) || lc(t.assignee) === lc(user.username) || lc(t.createdBy) === lc(user.username))) throw new Error('You do not have permission to see this signature');
+      if (!t.signed) return { ok: true, signature: '' };
+      const s = await getDoc(ref('signatures', t.id));
+      return s.exists() ? { ok: true, signature: s.data().data, name: s.data().name || '', at: t.done } : { ok: true, signature: '' };
+    }
+
+    /* ---- photos taken in the app (done photos, request photos): Firestore documents, "fbphoto:<id>" ---- */
+    async function uploadPhoto(user, f) {
+      checkImage(f.data);
+      const id = clean(f.opId, 100) ? 'op-' + clean(f.opId, 100).replace(/[^\w-]+/g, '-') + '-' + user.username.replace(/[^\w-]+/g, '-')
+                                     : 'up-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const r = ref('uploads', id.slice(0, 120));
+      const was = await getDoc(r).catch(() => null);
+      if (was && was.exists()) return { ok: true, id: r.id, url: 'fbphoto:' + r.id, existed: true };
+      const small = await shrink(f.data);
+      if (small.data.length > MAX_PHOTO_CHARS) throw new Error('Photo is too large');
+      const b = writeBatch(db);
+      b.set(r, { data: small.data, thumb: small.thumb || '', by: user.username, type: clean(f.type, 30), unit: clean(f.unit, 60),
+                 kind: clean(f.kind, 30), at: serverTimestamp() });
+      await b.commit();
+      return { ok: true, id: r.id, url: 'fbphoto:' + r.id, name: r.id };
+    }
+    async function photoGet(user, url) {
+      const m = String(url || '').match(/^fbphoto:([\w-]+)$/);
+      if (!m) throw new Error('Not a photo of this app');
+      const s = await getDoc(ref('uploads', m[1]));
+      if (!s.exists()) throw new Error('Photo not found');
+      return { ok: true, data: s.data().data, thumb: s.data().thumb || s.data().data };
+    }
+
+    /* ---- extra assets on a work order ---- */
+    async function assetsLookup(user, q) {
+      const s = lc(q), out = [];
+      (await equipmentList(false)).forEach(e => {
+        if (!e.no) return;
+        if (s && [e.no, e.name, e.line].join(' ').toLowerCase().indexOf(s) < 0) return;
+        out.push({ no: e.no, name: e.name, line: e.line });
+      });
+      return { ok: true, assets: out.slice(0, 30), more: Math.max(0, out.length - 30) };
+    }
+
+    /* ---- work requests: anyone reports a problem, a supervisor turns it into a work order ---- */
+    const requestOut = r => ({ id: r.id, created: r.created, by: r.by, name: r.name, title: r.title, details: r.details, assetNo: r.assetNo,
+      asset: r.asset, urgency: r.urgency || 'Normal', photo: r.photo, status: r.status, decidedBy: r.decidedBy, decided: r.decided,
+      note: r.note, order: r.order });
+    async function requestCreate(user, f) {
+      f = f || {};
+      const title = clean(f.title, 140);
+      if (!title) throw new Error('Describe the problem in a few words');
+      const mine = (await getDocs(query(collection(db, 'requests'), where('by', '==', user.username)))).docs.map(d => d.data());
+      if (mine.filter(r => r.status === 'Pending').length >= 10) throw new Error('You already have 10 requests waiting — wait for the supervisor to answer');
+      const no = clean(f.assetNo, 60), asset = no ? await assetByNo(no) : null;
+      const photo = String(f.photo || '').trim();
+      if (photo && !/^https:\/\/[^\s]+$/.test(photo) && !PHOTO_REF.test(photo)) throw new Error('The photo link is not valid');
+      const urgency = PRIORITIES.indexOf(f.urgency) >= 0 ? f.urgency : 'Normal';
+      const managers = (await allUsers()).filter(u => u.active && isManagerRole(u.role));
+      const id = await runTransaction(db, async tx => {
+        const id = 'R-' + String(await nextNo(tx, 'requests')).padStart(4, '0');
+        tx.set(ref('requests', id), { id, created: nowText(), by: user.username, name: user.name, title, details: clean(f.details, 1000),
+          assetNo: asset ? asset.no : no, asset: asset ? asset.name : clean(f.asset, 120), urgency, photo: photo.slice(0, 300), status: 'Pending',
+          decidedBy: '', decided: '', note: '', order: '', createdAt: serverTimestamp() });
+        return id;
+      });
+      const b = writeBatch(db);
+      managers.forEach(u => notify(b, user, u.username, { kind: 'request', id, title, by: user.name, priority: urgency }));
+      await b.commit();
+      return { ok: true, id };
+    }
+    async function requestList(user) {
+      const mgr = isManager(user);
+      const q = mgr ? collection(db, 'requests') : query(collection(db, 'requests'), where('by', '==', user.username));
+      const rows = (await getDocs(q)).docs.map(d => requestOut(d.data()))
+        .sort((a, b) => (a.status === 'Pending' ? 0 : 1) - (b.status === 'Pending' ? 0 : 1) || String(b.created).localeCompare(String(a.created)));
+      return { ok: true, requests: rows.slice(0, 200), canDecide: mgr };
+    }
+    async function requestDecide(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can answer requests');
+      f = f || {};
+      const s = await getDoc(ref('requests', clean(f.id, 20) || '-'));
+      if (!s.exists()) throw new Error('Request not found');
+      const r = s.data();
+      if (r.status !== 'Pending') throw new Error('This request was already answered');
+      let order = '', status;
+      if (f.decision === 'approve') {
+        const out = await taskCreate(user, { title: r.title, assignee: f.assignee, priority: f.priority || r.urgency, due: f.due, category: f.category,
+          details: ('Request ' + r.id + ' from ' + r.name + (r.details ? ': ' + r.details : '') + (r.photo ? '\nPhoto: ' + r.photo : '')).slice(0, 2000),
+          equipment: r.asset, equipmentNo: r.assetNo });
+        order = out.task.id; status = 'Approved';
+      } else if (f.decision === 'decline') {
+        const note = clean(f.note, 300);
+        if (!note) throw new Error('Write the reason for declining');
+        status = 'Declined'; r.note = note;
+      } else throw new Error('Choose approve or decline');
+      Object.assign(r, { status, decidedBy: user.username, decided: nowText(), order });
+      const b = writeBatch(db);
+      b.set(ref('requests', r.id), r);
+      notify(b, user, r.by, { kind: 'requestDecision', id: r.id, title: r.title, status, order, by: user.name });
+      await b.commit();
+      return { ok: true, status, order };
+    }
+
+    /* ---- comments and @mentions on a work order ---- */
+    const canCommentOn = (user, t) => isManager(user) || lc(t.assignee) === lc(user.username) || lc(t.createdBy) === lc(user.username)
+      || (t.mentioned || []).indexOf(user.username) >= 0;
+    const commentOut = (id, r) => ({ id, at: r.at, by: r.by, name: r.name, text: r.text, mentions: r.mentions || [], audio: r.audio || '' });
+    async function commentsList(user, id) {
+      const t = await findTask(id, user);
+      if (!canCommentOn(user, t)) throw new Error('You do not have permission to see the comments of this work order');
+      const list = (await getDocs(collection(db, 'tasks', t.id, 'comments'))).docs.map(d => commentOut(d.id, d.data()))
+        .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
+      const people = (await allUsers()).filter(u => u.active).map(u => ({ username: u.username, name: u.name }));
+      return { ok: true, comments: list, people };
+    }
+    async function commentAdd(user, f) {
+      f = f || {};
+      const t = await findTask(f.id, user);
+      if (!canCommentOn(user, t)) throw new Error('You do not have permission to comment on this work order');
+      const text = clean(f.text, 1000);
+      let audio = '';
+      if (f.audio) {
+        if (!/^data:audio\/[\w.+-]+(;codecs=[\w.,+-]+)?;base64,[A-Za-z0-9+\/=]+$/.test(String(f.audio))) throw new Error('Not a voice note');
+        if (String(f.audio).length > MAX_PHOTO_CHARS) throw new Error('The voice note is too long');
+      }
+      if (!text && !f.audio) throw new Error('Write a comment');
+      const existing = await getDocs(collection(db, 'tasks', t.id, 'comments'));
+      if (existing.size >= 300) throw new Error('This work order has too many comments');
+      const users = (await allUsers()).filter(u => u.active), byName = {};
+      users.forEach(u => { byName[lc(u.username)] = u; });
+      const ment = [];
+      (text.match(/@[\w.-]+/g) || []).forEach(x => {
+        const u = byName[lc(x.slice(1).replace(/[.-]+$/, ''))];
+        if (u && lc(u.username) !== lc(user.username) && ment.indexOf(u.username) < 0) ment.push(u.username);
+      });
+      const b = writeBatch(db);
+      if (f.audio) {
+        const v = doc(collection(db, 'voice'));
+        b.set(v, { data: String(f.audio), by: user.username, task: t.id, at: serverTimestamp() });
+        audio = VOICE_REF + v.id;
+      }
+      const c = doc(collection(db, 'tasks', t.id, 'comments'));
+      b.set(c, { at: nowText(), by: user.username, name: user.name, text, mentions: ment, audio });
+      const newly = ment.filter(u => (t.mentioned || []).indexOf(u) < 0);
+      if (newly.length) b.update(ref('tasks', t.id), { mentioned: sdk.arrayUnion(...newly) });
+      const tell = {};
+      ment.forEach(u => { tell[u] = 'mention'; });
+      [t.assignee, t.createdBy].forEach(u => { if (u && lc(u) !== lc(user.username) && !tell[u]) tell[u] = 'comment'; });
+      Object.keys(tell).forEach(u => notify(b, user, u, { kind: tell[u], id: t.id, title: t.title, by: user.name, text: text.slice(0, 80) }));
+      await b.commit();
+      return { ok: true, id: c.id, mentions: ment };
+    }
+    async function voiceGet(user, url) {
+      const id = String(url || '').indexOf(VOICE_REF) === 0 ? String(url).slice(VOICE_REF.length) : '';
+      if (!/^[\w-]+$/.test(id)) throw new Error('Not a voice note of this app');
+      const s = await getDoc(ref('voice', id));
+      if (!s.exists()) throw new Error('Voice note not found');
+      return { ok: true, data: s.data().data };
+    }
+
+    /* ---- task templates: a saved task a supervisor can reuse ---- */
+    const templateOut = r => ({ id: r.id, name: r.name, title: r.title, details: r.details, equipment: r.equipment, equipmentNo: r.equipmentNo,
+      line: r.line, location: r.location, priority: r.priority || 'Normal', category: r.category || '', needNote: !!r.needNote,
+      needPhoto: !!r.needPhoto, needApproval: !!r.needApproval });
+    async function taskTemplates(user) {
+      if (!user.perms.tasks) throw new Error('You do not have permission to create tasks');
+      const list = (await getDocs(collection(db, 'templates'))).docs.map(d => d.data()).filter(r => r.active !== false);
+      return { ok: true, templates: list.map(templateOut).sort((a, b) => String(a.name).localeCompare(String(b.name))) };
+    }
+    async function taskTemplateSave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can save templates');
+      f = f || {};
+      const old = f.id ? await getDoc(ref('templates', clean(f.id, 20))) : null;
+      if (f.id && !old.exists()) throw new Error('Template not found');
+      if (f.remove) {
+        const b = writeBatch(db);
+        b.set(old.ref, Object.assign({}, old.data(), { active: false }, stamp(user)));
+        await b.commit();
+        return { ok: true };
+      }
+      const name = clean(f.name, 60), title = clean(f.title, 140);
+      if (!name) throw new Error('Enter a template name');
+      if (!title) throw new Error('Enter a task title');
+      const data = { name, title, details: String(f.details || '').slice(0, 2000), equipment: clean(f.equipment, 120),
+        equipmentNo: clean(f.equipmentNo, 60), line: clean(f.line, 60), location: clean(f.location, 60),
+        priority: PRIORITIES.indexOf(f.priority) >= 0 ? f.priority : 'Normal', category: CATEGORIES.indexOf(f.category) >= 0 ? f.category : '',
+        needNote: yes(f.needNote), needPhoto: yes(f.needPhoto), needApproval: !!f.needApproval, active: true, ...stamp(user) };
+      let id;
+      if (old) { id = old.id; const b = writeBatch(db); b.set(old.ref, Object.assign({ createdBy: old.data().createdBy, id }, data)); await b.commit(); }
+      else {
+        id = await runTransaction(db, async tx => {
+          const id = 'TP-' + String(await nextNo(tx, 'templates')).padStart(3, '0');
+          tx.set(ref('templates', id), Object.assign({ id, createdBy: user.username }, data));
+          return id;
+        });
+      }
+      return { ok: true, template: templateOut(Object.assign({ id }, data)) };
+    }
+
+    /* ---- in-app inbox (replaces phone pushes on Spark) ---- */
+    async function pushInbox(user) {
+      const items = await getDocs(collection(db, 'inbox', user.username, 'items'));
+      const messages = items.docs.map(d => Object.assign({}, d.data(), { at: d.data().at && d.data().at.toMillis ? d.data().at.toMillis() : Date.now() }))
+        .sort((a, b) => a.at - b.at).slice(-10);
+      if (!items.empty) { const b = writeBatch(db); items.docs.forEach(d => b.delete(d.ref)); await b.commit(); }
+      const mine = await getDocs(query(collection(db, 'tasks'), where('assignee', '==', user.username)));
+      const openTasks = mine.docs.filter(d => d.data().status === 'Open' || d.data().status === 'In progress').length;
+      return { ok: true, messages, openTasks };
+    }
+
     /* ---------- one-time import of the basics (file made by export.gs) ---------- */
 
     /** Users (with their current PINs), equipment, spare parts and photos. Safe to run again:
@@ -549,8 +1037,10 @@
     /* ---------- the door the UI knocks on ---------- */
 
     async function getAll(user) {
-      // Readings, checklists and tasks arrive in later phases (see PLAN.md).
-      return { ok: true, today: todayIso(now()), user, pages: {}, tasks: [], pushKey: '' };
+      // Readings and checklists arrive in phase 3 (see PLAN.md).
+      let tasks = [];
+      try { tasks = await myTasks(user); } catch (err) {}
+      return { ok: true, today: todayIso(now()), user, pages: {}, tasks, pushKey: '' };
     }
 
     const routes = {
@@ -583,6 +1073,41 @@
       itemPhotos: b => withUser(u => itemPhotos(u, b.kind, b.key)),
       itemPhotoSave: b => withUser(u => itemPhotoSave(u, b.kind, b.key, b.slot, b.data)),
       importBasics: b => withUser(u => importBasics(u, b.data, b.progress)),
+      // phase 2: work orders
+      myTasks: () => withUser(async u => ({ ok: true, tasks: await myTasks(u) })),
+      taskCreate: b => withUser(u => taskCreate(u, b.task)),
+      taskEdit: b => withUser(u => taskEdit(u, b.task)),
+      taskUpdate: b => withUser(u => taskUpdate(u, b)),
+      taskApprove: b => withUser(u => taskApprove(u, b)),
+      taskHistory: b => withUser(u => taskHistory(u, b.id)),
+      taskSignature: b => withUser(u => taskSignature(u, b.id)),
+      taskTemplates: () => withUser(u => taskTemplates(u)),
+      taskTemplateSave: b => withUser(u => taskTemplateSave(u, b.template)),
+      uploadPhoto: b => withUser(u => uploadPhoto(u, b)),
+      photoGet: b => withUser(u => photoGet(u, b.url)),
+      assetsLookup: b => withUser(u => assetsLookup(u, b.q)),
+      requestCreate: b => withUser(u => requestCreate(u, b.request)),
+      requestList: () => withUser(u => requestList(u)),
+      requestDecide: b => withUser(u => requestDecide(u, b)),
+      comments: b => withUser(u => commentsList(u, b.id)),
+      commentAdd: b => withUser(u => commentAdd(u, b)),
+      voiceGet: b => withUser(u => voiceGet(u, b.url)),
+      pushInbox: () => withUser(u => pushInbox(u)),
+      /** Many queued changes from a phone in one go; each gets its own answer (as syncOps in Code.gs). */
+      sync: b => withUser(async u => {
+        if (!Array.isArray(b.ops)) throw new Error('No changes sent');
+        const results = [];
+        for (const op of b.ops.slice(0, 200)) {
+          let r;
+          try {
+            if (op && op.action === 'taskUpdate') r = await taskUpdate(u, Object.assign({}, op, { id: op.task }));
+            else r = { ok: false, error: 'Unknown change ' + (op && op.action) };
+          } catch (err) { r = { ok: false, error: friendly(err) }; }
+          r.id = op && op.id;
+          results.push(r);
+        }
+        return { ok: true, results };
+      }),
       ping: async () => ({ ok: true, app: 'Holoul Maintenance (Firebase)', version: 1 })
     };
 

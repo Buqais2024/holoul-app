@@ -43,8 +43,8 @@ every rule that protects data in `Code.gs` (`withUser`, `isManager`, permission 
 
 ## Phases
 
-1. **Foundation** — config, rules, sign-in, employees, equipment, spare parts, photos, data export/import. ← *done in this branch*
-2. **Work orders** — tasks (create/edit/start/done/approve), history, comments, templates, work requests.
+1. **Foundation** — config, rules, sign-in, employees, equipment, spare parts, photos, data export/import. ← *done*
+2. **Work orders** — tasks (create/edit/start/done/approve), history, comments, templates, work requests. ← *done*
 3. **Readings & checks** — readings (new structure, one document per reading), daily checklists, limits & alerts,
    meters, downtime.
 4. **Stock & purchasing** — part movements, vendors, purchase orders, procedures, team schedule / time off.
@@ -66,3 +66,32 @@ Each phase ships with its tests (Firestore + Auth emulators, `firebase/test`).
 | `equipment/{id}` | name, no, line, loc, cat, status (Active/Deleted), auto, seq, updated, updatedBy |
 | `spares/{id}` | kind (electrical/mechanical), no, brand, desc, qty / name, required, available, used, machine, status, seq, … |
 | `photos/{kind}__{key}__{slot}` | kind (equipment/spare), key, slot, data (data: URL), thumb, updated, updatedBy |
+
+## Collections (phase 2)
+
+| Path | Fields |
+|---|---|
+| `tasks/{T-0001}` | the same fields as `taskOut` in Code.gs, plus updatedAt (server time), updatedBy, mentioned[] |
+| `tasks/{id}/history/{auto}` | at, ms (order), action, by, note — managers read |
+| `tasks/{id}/comments/{auto}` | at, by, name, text, mentions[], audio (`fbvoice:<id>`) |
+| `signatures/{taskId}` | data (PNG), name, by, at — kept apart so task lists stay small |
+| `uploads/{id}` | photos taken in the app; referenced as `fbphoto:<id>`; create-only |
+| `voice/{id}` | voice notes (max ~700 KB); create-only |
+| `requests/{R-0001}` | as `requestOut` in Code.gs, plus createdAt |
+| `templates/{TP-001}` | as `templateOut`, plus active, createdBy |
+| `counters/{tasks,requests,templates}` | n — the rules only let it go up by one |
+| `inbox/{username}/items/{auto}` | in-app messages instead of phone pushes; only the owner reads them |
+
+Who sees a work order: managers, the assignee, the creator, anyone @mentioned in its comments (the rules check this
+for every read, so a technician's phone can only query `where assignee == me`). The assignee may only move it
+Open → In progress → Done (with the note / photo / signature it needs; approval becomes Pending) and touch up a
+finished job; title, assignee, flags and approval are the supervisor's.
+
+## Notes for phase 6 (wiring the screens)
+
+- Photos and voice notes are no longer `https://` links: `fbphoto:<id>` / `fbvoice:<id>`. The screens that test
+  `/^https?:/` (dash.js work-order detail, index.html task sheet) must show them through `photoGet` / `voiceGet`.
+- Creating anything numbered (task, request, template) needs a connection, as it does today. Start / Done are plain
+  writes: offline, Firestore shows the change at once and sends it later, but the call only answers when the server
+  has it — so the outbox in sync.js must treat a pending Firestore write as "queued", not as a timeout.
+- `offWarning` (person not working on the due day) comes back with the schedule in phase 4.

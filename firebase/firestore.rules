@@ -119,6 +119,136 @@ service cloud.firestore {
       allow delete: if photoRight(resource.data.kind);
     }
 
+    // ================= phase 2: work orders =================
+
+    function taskPath(id) { return /databases/$(db)/documents/tasks/$(id); }
+    // Who may see a work order: managers, the person doing it, the person who made it, anyone @mentioned in it.
+    function seesTask(t) {
+      return isManager() || (authed() && (t.assignee == uname() || t.createdBy == uname() || uname() in t.get('mentioned', [])));
+    }
+    function assignableUser(u) {
+      return exists(userPath(u)) && get(userPath(u)).data.active == true
+        && get(userPath(u)).data.role in ['Mech-Technician', 'Elec-Technician', 'Forklift Operator', 'Skid loader Operator'];
+    }
+    function validTask(d, id) {
+      return d.keys().hasOnly(['id', 'created', 'createdBy', 'creatorName', 'assignee', 'assigneeName', 'title', 'details', 'equipment',
+                               'priority', 'due', 'link', 'status', 'started', 'done', 'doneNote', 'donePhoto', 'updated', 'updatedAt',
+                               'updatedBy', 'equipmentNo', 'line', 'location', 'category', 'needNote', 'needPhoto', 'approval', 'approvalBy',
+                               'hours', 'source', 'assets', 'needSignature', 'signed', 'signedName', 'procedure', 'mentioned', 'reminded'])
+        && d.id == id && id.matches('^T-[0-9]{4,}$')
+        && str(d.title, 140) && d.title.size() > 0 && str(d.details, 2000) && str(d.assignee, 30) && str(d.createdBy, 30)
+        && d.status in ['Open', 'In progress', 'Done', 'Cancelled'] && d.priority in ['Low', 'Normal', 'High', 'Urgent']
+        && d.approval in ['', 'Required', 'Pending', 'Approved'] && d.needNote is bool && d.needPhoto is bool
+        && d.needSignature is bool && d.signed is bool && str(d.doneNote, 2000) && str(d.donePhoto, 300)
+        && d.assets is list && d.assets.size() <= 8 && d.mentioned is list && d.mentioned.size() <= 60
+        && d.updatedAt == request.time && d.updatedBy == uname();
+    }
+    // The person doing the job: Start, Done (with what the job asks for), or touch up a finished job. Nothing else.
+    function finishOk(o, n, id) {
+      return (!o.needNote || n.doneNote.size() > 0) && (!o.needPhoto || n.donePhoto.size() > 0)
+        && (!o.needSignature || (n.signed == true && existsAfter(/databases/$(db)/documents/signatures/$(id))))
+        && n.approval == (o.approval == 'Required' ? 'Pending' : o.approval);
+    }
+    function workerUpdate(o, n, id) {
+      return o.assignee == uname() && o.status != 'Cancelled'
+        && n.diff(o).affectedKeys().hasOnly(['status', 'started', 'done', 'doneNote', 'donePhoto', 'hours', 'signed', 'signedName',
+                                             'approval', 'updated', 'updatedAt', 'updatedBy'])
+        && ((o.status == 'Open' && n.status == 'In progress' && n.approval == o.approval)
+            || (o.status in ['Open', 'In progress'] && n.status == 'Done' && finishOk(o, n, id))
+            || (o.status == 'Done' && n.status == 'Done' && n.approval == o.approval && n.signed == o.signed));
+    }
+
+    match /tasks/{id} {
+      allow get: if resource == null ? authed() : seesTask(resource.data);
+      allow list: if seesTask(resource.data);
+      allow create: if can('tasks') && validTask(request.resource.data, id) && request.resource.data.createdBy == uname()
+        && request.resource.data.status == 'Open' && request.resource.data.mentioned.size() == 0
+        && assignableUser(request.resource.data.assignee);
+      allow update: if validTask(request.resource.data, id) && (
+          (isManager() && (request.resource.data.assignee == resource.data.assignee || assignableUser(request.resource.data.assignee)))
+          || (authed() && workerUpdate(resource.data, request.resource.data, id)))
+        // someone in the conversation adds the people they @mention (and nothing else)
+        || (seesTask(resource.data) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mentioned'])
+            && request.resource.data.mentioned.hasAll(resource.data.mentioned) && request.resource.data.mentioned.size() <= 60);
+      allow delete: if false;
+
+      match /history/{h} {
+        allow read: if isManager();
+        allow create: if authed() && seesTask(getAfter(taskPath(id)).data) && request.resource.data.by == uname()
+          && request.resource.data.keys().hasOnly(['at', 'ms', 'action', 'by', 'note']) && str(request.resource.data.note, 2100)
+          && str(request.resource.data.action, 200);
+      }
+      match /comments/{c} {
+        allow read: if seesTask(get(taskPath(id)).data);
+        allow create: if seesTask(get(taskPath(id)).data) && request.resource.data.by == uname()
+          && request.resource.data.keys().hasOnly(['at', 'by', 'name', 'text', 'mentions', 'audio'])
+          && str(request.resource.data.text, 1000) && request.resource.data.mentions is list
+          && request.resource.data.mentions.size() <= 20 && str(request.resource.data.audio, 100);
+      }
+    }
+
+    // Signatures are kept apart, so task lists stay small. The worker writes it with the Done change.
+    match /signatures/{id} {
+      allow get: if isManager() || (authed() && (get(taskPath(id)).data.assignee == uname() || get(taskPath(id)).data.createdBy == uname()));
+      allow create, update: if authed() && getAfter(taskPath(id)).data.assignee == uname() && getAfter(taskPath(id)).data.signed == true
+        && request.resource.data.by == uname() && request.resource.data.keys().hasOnly(['data', 'name', 'by', 'at'])
+        && str(request.resource.data.data, 45000) && request.resource.data.data.matches('^data:image/png;base64,.*');
+    }
+
+    // Photos taken in the app ("fbphoto:<id>"): anyone signed in adds one, nobody rewrites one.
+    match /uploads/{id} {
+      allow get: if authed();
+      allow create: if authed() && request.resource.data.by == uname()
+        && request.resource.data.keys().hasOnly(['data', 'thumb', 'by', 'type', 'unit', 'kind', 'at'])
+        && str(request.resource.data.data, 1000000) && request.resource.data.data.matches('^data:image/.*')
+        && str(request.resource.data.thumb, 100000) && request.resource.data.at == request.time;
+    }
+    match /voice/{id} {
+      allow get: if authed();
+      allow create: if authed() && request.resource.data.by == uname()
+        && request.resource.data.keys().hasOnly(['data', 'by', 'task', 'at']) && request.resource.data.at == request.time
+        && str(request.resource.data.data, 1000000) && request.resource.data.data.matches('^data:audio/.*');
+    }
+
+    // Numbering (T-0001, R-0001, TP-001): only ever one step up.
+    match /counters/{name} {
+      allow get: if authed();
+      allow create: if request.resource.data.keys().hasOnly(['n']) && request.resource.data.n == 1 && countRight(name);
+      allow update: if request.resource.data.keys().hasOnly(['n']) && request.resource.data.n == resource.data.n + 1 && countRight(name);
+    }
+    function countRight(name) {
+      return (name == 'tasks' && can('tasks')) || (name == 'requests' && authed()) || (name == 'templates' && isManager());
+    }
+
+    match /requests/{id} {
+      allow get: if resource == null ? authed() : (isManager() || (authed() && resource.data.by == uname()));
+      allow list: if isManager() || (authed() && resource.data.by == uname());
+      allow create: if authed() && id.matches('^R-[0-9]{4,}$') && request.resource.data.id == id
+        && request.resource.data.by == uname() && request.resource.data.status == 'Pending'
+        && request.resource.data.decidedBy == '' && request.resource.data.order == ''
+        && request.resource.data.keys().hasOnly(['id', 'created', 'by', 'name', 'title', 'details', 'assetNo', 'asset', 'urgency',
+                                                 'photo', 'status', 'decidedBy', 'decided', 'note', 'order', 'createdAt'])
+        && str(request.resource.data.title, 140) && request.resource.data.title.size() > 0 && str(request.resource.data.details, 1000)
+        && str(request.resource.data.photo, 300) && request.resource.data.createdAt == request.time;
+      allow update: if isManager() && resource.data.status == 'Pending' && request.resource.data.status in ['Approved', 'Declined']
+        && request.resource.data.decidedBy == uname()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedBy', 'decided', 'note', 'order']);
+    }
+
+    match /templates/{id} {
+      allow read: if can('tasks');
+      allow create, update: if isManager() && id.matches('^TP-[0-9]{3,}$') && request.resource.data.id == id
+        && str(request.resource.data.title, 140) && str(request.resource.data.details, 2000) && stamped(request.resource.data);
+    }
+
+    // In-app messages (Spark cannot send phone pushes). Anyone signed in may leave a short note; only the owner reads it.
+    match /inbox/{u}/items/{m} {
+      allow read, delete: if authed() && uname() == u;
+      allow create: if authed() && request.resource.data.from == uname() && request.resource.data.at == request.time
+        && request.resource.data.keys().hasOnly(['kind', 'id', 'title', 'by', 'from', 'at', 'equipment', 'priority', 'status', 'order', 'text'])
+        && str(request.resource.data.kind, 30) && str(request.resource.data.title, 140) && str(request.resource.data.get('text', ''), 140);
+    }
+
     // everything else: closed
     match /{path=**} { allow read, write: if false; }
   }
