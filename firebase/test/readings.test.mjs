@@ -63,8 +63,10 @@ await test('readings (raw): no access, rows that are not on the page, other name
   const day = (iso, values, by) => ({ page: 'Amp Rec', iso, values, by, updatedAt: serverTimestamp() });
   await setDoc(doc(t1.db, 'readings', 'Amp Rec__' + today()), day(today(), { 4: '40' }, ['tech1']));
   await denied(setDoc(doc(skid.db, 'readings', 'Amp Rec__' + today()), day(today(), { 4: '1' }, ['skid'])));
+  await denied(setDoc(doc(skid.db, 'readings', 'Amp Rec__' + back(3)), day(back(3), { 4: '1' }, ['skid'])));   // a new day: still not theirs
   await denied(setDoc(doc(t1.db, 'readings', 'Amp Rec__' + today()), day(today(), { 4: '40', 99: '1' }, ['tech1'])));
   await denied(setDoc(doc(t1.db, 'readings', 'Amp Rec__' + today()), day(today(), { 4: '40' }, ['tech2'])));
+  await denied(setDoc(doc(t1.db, 'readings', 'Amp Rec__' + back(1)), day(back(1), { 4: '40' }, ['tech2'])));   // a new day, someone else's name
   await denied(setDoc(doc(t1.db, 'readings', 'Amp Rec__' + back(20)), day(back(20), { 4: '40' }, ['tech1'])));
   await denied(setDoc(doc(t1.db, 'readings', 'Amp Rec__x'), day(today(), { 4: '40' }, ['tech1'])));
   await denied(getDocs(collection(skid.db, 'readings')));
@@ -115,6 +117,8 @@ await test('limits: supervisor sets them; a reading outside makes one work order
   assert.deepStrictEqual([task.title, task.source, task.priority, task.creatorName, task.link], ['Amp Rec: Main motor = 47.5', 'Limit', 'Urgent', 'Automation', 'Amp Rec']);
   assert.match(task.details, /above the maximum 45/);
   assert.strictEqual(ok(await read(t1, 4, '20')).limitTask, 'T-0001', 'still open: no second work order');
+  const pete = await as('pete', '5555');   // another technician, who neither made nor holds it, sees it is open
+  assert.strictEqual(ok(await read(pete, 4, '21')).limitTask, 'T-0001');
   assert.strictEqual(ok(await sup.call('limits')).limits[0].openTask, 'T-0001');
   ok(await t2.call('taskUpdate', { id: 'T-0001', status: 'Done', note: 'cleaned the fan' }));
   assert.strictEqual(ok(await read(t1, 4, '10')).limitTask, 'T-0002');
@@ -135,6 +139,11 @@ await test('limits (raw): nobody makes a "limit" work order or relinks a limit b
   const fake = Object.assign({}, base, { id: 'T-0050', title: 'Anything I like', updatedAt: serverTimestamp(), updatedBy: 'tech1', createdBy: 'tech1' });
   await denied(setDoc(doc(t1.db, 'tasks', 'T-0050'), fake));                                  // the limit does not name it
   await denied(updateDoc(doc(t1.db, 'limits', 'LM-001'), { openTask: '' }));                  // the open one is not finished
+  // a second, properly linked work order while the first one is still open
+  const b = fsSdk.writeBatch(t1.db);
+  b.set(doc(t1.db, 'tasks', 'T-0060'), Object.assign({}, fake, { id: 'T-0060', title: base.title }));
+  b.update(doc(t1.db, 'limits', 'LM-001'), { openTask: 'T-0060' });
+  await denied(b.commit());
   await denied(updateDoc(doc(t1.db, 'limits', 'LM-001'), { max: '999' }));
   const skid = await as('skid', '3333');
   await denied(getDoc(doc(skid.db, 'tasks', 'T-0001')));                                      // operators do not take readings
@@ -190,6 +199,7 @@ await test('daily check with a fault: one work order for the supervisor, kept wh
 });
 await test('daily checks (raw): only the operator of that equipment, only listed units, only their own name', async () => {
   const { sup, as } = await plant();
+  ok(await sup.call('checklistSave', { checklist: { type: 'Forklift', items: BOBCAT.items, units: ['F1'] } }));   // a real unit, not his
   const skid = await as('skid', '3333'), t1 = await as('tech1', '2222');
   const c = (unit, by, type) => ({ type: type || 'Bobcat', unit, iso: today(), at: 'x', by, userId: '4', operator: 'S', status: 'OK', faults: '',
                                     values: {}, answers: {}, faultTask: '', updatedAt: serverTimestamp() });
@@ -333,6 +343,11 @@ await test('downtime (raw): no second offline marker, no switching without a rig
   // and closing without removing the marker, or removing the marker of an open entry
   await denied(updateDoc(doc(t2.db, 'downtime', 'D0001'), { status: 'Online', endedBy: 'tech2' }));
   await denied(fsSdk.deleteDoc(doc(t2.db, 'offline', 'SH-1')));
+  // even the supervisor cannot close the entry and leave the asset marked offline
+  await denied(updateDoc(doc(sup.db, 'downtime', 'D0001'), { status: 'Online', endedBy: 'sup', ended: 'x', minutes: 1, updatedAt: serverTimestamp() }));
+  // once it is back online, nobody can mark it offline again by pointing at the closed entry
+  ok(await sup.call('downtimeEnd', { downtime: { no: 'SH-1' } }));
+  await denied(setDoc(doc(t2.db, 'offline', 'SH-1'), { id: 'D0001', no: 'SH-1', since: 'x', type: 'Unplanned', cause: 'Other', via: '' }));
 });
 
 /* ---------- import ---------- */
