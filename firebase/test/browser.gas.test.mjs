@@ -1,4 +1,4 @@
-// The live app must not change while firebase/config.js says null: the same pages, still on Apps Script.
+// With firebase/config.js at null (the rollback switch) the app runs on Apps Script exactly as before.
 // Uses the existing Apps Script test server (test/server.js, the real Code.gs in a mock) on port 8788.
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
@@ -24,6 +24,8 @@ const browser = await chromium.launch();
 
 async function phone(viewport) {
   const ctx = await browser.newContext({ viewport: viewport || { width: 390, height: 844 }, serviceWorkers: 'block', locale: 'en-US' });
+  // the rollback switch: config.js set back to null (it keeps a value set before it runs)
+  await ctx.addInitScript(() => { window.HOLOUL_FIREBASE = null; });
   const calls = [];
   await ctx.route('https://script.google.com/**', async route => {
     const body = route.request().postData() || '';
@@ -38,7 +40,7 @@ async function phone(viewport) {
   return { ctx, pg, errors, calls };
 }
 
-await test('config is null: the app signs in through Apps Script, and no Firebase is loaded', async () => {
+await test('config null: the app signs in through Apps Script, and no Firebase is loaded', async () => {
   await fetch(BASE + '/ctl/reset', { method: 'POST' });
   const { ctx, pg, errors, calls } = await phone({ width: 1280, height: 900 });
   await pg.goto(BASE + '/');

@@ -111,8 +111,12 @@ export/import), phase 2 (work orders, requests, comments, templates, in-app inbo
 daily checks, meters, downtime, reading limits), phase 4 (stock movements, vendors, purchase orders, procedures,
 shifts / time off / schedule), phase 5 (repeating tasks, the daily run, PM calendar / compliance, dashboard,
 reports with CSV, settings, cost per machine) and phase 6 (public fault form, the screens wired to Firebase) are
-built and tested. Switched off: `firebase/config.js` is `null`, so the app still runs on Apps Script. The cutover
-(real project, config, setup, export / import) is `firebase/CUTOVER.md`, written for Muaz in Arabic.
+built and tested. The real project exists (2026-11-28): **Maintain Holoul**, `maintain-holoul-12bd1`, Spark plan,
+Firestore in Dammam (`me-central2`, delete protection on), email/password sign-in on, rules + index published, web
+app registered; its config is in `firebase/config.js` (alias `prod` in `.firebaserc`; tests stay on `demo-holoul`).
+The app switches to Firebase for users only when this reaches `main` (Muaz's approval). First-time setup on the live
+project is still open: only Muaz should do it. Rollback = `config.js` back to `null`. Steps: `firebase/CUTOVER.md`
+(Arabic, for Muaz). Publishing rules: Firebase MCP `firebase_deploy` with `only: firestore` from `firebase/`.
 
 - `firebase/config.js` — `null` = Apps Script; the project's `firebaseConfig` = Firebase. Loaded by page and service worker.
 - `firebase/fbload.js` — module: loads the SDK from gstatic, builds fbapi, adds setup card / import / media viewer.

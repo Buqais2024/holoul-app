@@ -1,1 +1,6 @@
-{ "projects": { "default": "demo-holoul" } }
+{
+  "projects": {
+    "default": "demo-holoul",
+    "prod": "maintain-holoul-12bd1"
+  }
+}

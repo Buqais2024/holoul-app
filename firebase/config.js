@@ -12,7 +12,17 @@
  */
 (function (g) {
   'use strict';
-  if (!('HOLOUL_FIREBASE' in g)) g.HOLOUL_FIREBASE = null;
+  // Project "Maintain Holoul" (maintain-holoul-12bd1), database in Dammam (me-central2), Spark plan.
+  if (!('HOLOUL_FIREBASE' in g)) g.HOLOUL_FIREBASE = {
+    config: {
+      apiKey: 'AIzaSyDN1aVSEPze27IroC7nNUJX1wW2-_TYDBg',
+      authDomain: 'maintain-holoul-12bd1.firebaseapp.com',
+      projectId: 'maintain-holoul-12bd1',
+      storageBucket: 'maintain-holoul-12bd1.firebasestorage.app',
+      messagingSenderId: '136684253794',
+      appId: '1:136684253794:web:c236177129dd87672a973b'
+    }
+  };
   // The page loads the Firebase SDK in firebase/fbload.js (a module, so it arrives a little later):
   // sync.js waits on this promise before its first call.
   if (g.HOLOUL_FIREBASE && typeof window !== 'undefined' && !g.HoloulFBReady) {
