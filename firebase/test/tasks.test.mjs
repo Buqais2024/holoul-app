@@ -249,7 +249,7 @@ await test('requests: at most 10 waiting per person; the database refuses fake o
   await denied(setDoc(doc(t.db, 'requests', 'R-0501'), Object.assign({}, base, { id: 'R-0501', status: 'Approved' })));
   await denied(setDoc(doc(t.db, 'requests', 'R-0502'), Object.assign({}, base, { id: 'R-0502', by: 'tech2' })));
   await denied(setDoc(doc(t.db, 'counters', 'requests'), { n: 99 }));
-  await denied(setDoc(doc(t.db, 'counters', 'tasks'), { n: 1 }));
+  await denied(setDoc(doc(t.db, 'counters', 'tasks'), { n: 5 }));   // a counter starts at 1 and only goes up by one
 });
 
 /* ---------- comments ---------- */

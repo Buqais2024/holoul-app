@@ -123,8 +123,13 @@ service cloud.firestore {
 
     function taskPath(id) { return /databases/$(db)/documents/tasks/$(id); }
     // Who may see a work order: managers, the person doing it, the person who made it, anyone @mentioned in it.
+    // A work order made by a reading limit is open to everyone who takes readings, so the next reading can see it is still open.
     function seesTask(t) {
-      return isManager() || (authed() && (t.assignee == uname() || t.createdBy == uname() || uname() in t.get('mentioned', [])));
+      return isManager() || (authed() && (t.assignee == uname() || t.createdBy == uname() || uname() in t.get('mentioned', [])
+                                           || (t.get('source', '') == 'Limit' && readsPages())));
+    }
+    function managerUser(u) {
+      return exists(userPath(u)) && get(userPath(u)).data.active == true && managerRole(get(userPath(u)).data.role);
     }
     function assignableUser(u) {
       return exists(userPath(u)) && get(userPath(u)).data.active == true
@@ -134,8 +139,9 @@ service cloud.firestore {
       return d.keys().hasOnly(['id', 'created', 'createdBy', 'creatorName', 'assignee', 'assigneeName', 'title', 'details', 'equipment',
                                'priority', 'due', 'link', 'status', 'started', 'done', 'doneNote', 'donePhoto', 'updated', 'updatedAt',
                                'updatedBy', 'equipmentNo', 'line', 'location', 'category', 'needNote', 'needPhoto', 'approval', 'approvalBy',
-                               'hours', 'source', 'assets', 'needSignature', 'signed', 'signedName', 'procedure', 'mentioned', 'reminded'])
-        && d.id == id && id.matches('^T-[0-9]{4,}$')
+                               'hours', 'source', 'assets', 'needSignature', 'signed', 'signedName', 'procedure', 'mentioned', 'reminded',
+                               'assetNos', 'limitId'])
+        && d.id == id && id.matches('^T-[0-9]{4,}$') && d.get('assetNos', []) is list && d.get('assetNos', []).size() <= 8
         && str(d.title, 140) && d.title.size() > 0 && str(d.details, 2000) && str(d.assignee, 30) && str(d.createdBy, 30)
         && d.status in ['Open', 'In progress', 'Done', 'Cancelled'] && d.priority in ['Low', 'Normal', 'High', 'Urgent']
         && d.approval in ['', 'Required', 'Pending', 'Approved'] && d.needNote is bool && d.needPhoto is bool
@@ -161,9 +167,20 @@ service cloud.firestore {
     match /tasks/{id} {
       allow get: if resource == null ? authed() : seesTask(resource.data);
       allow list: if seesTask(resource.data);
-      allow create: if can('tasks') && validTask(request.resource.data, id) && request.resource.data.createdBy == uname()
-        && request.resource.data.status == 'Open' && request.resource.data.mentioned.size() == 0
-        && assignableUser(request.resource.data.assignee);
+      allow create: if validTask(request.resource.data, id) && request.resource.data.createdBy == uname()
+        && request.resource.data.status == 'Open' && request.resource.data.mentioned.size() == 0 && (
+          // someone with the tasks right, for a technician or operator
+          (can('tasks') && assignableUser(request.resource.data.assignee))
+          // an operator's failed daily check: a fault work order for a supervisor, about their own equipment
+          || (request.resource.data.source == 'Check' && authed() && me().equipment != ''
+              && request.resource.data.link == me().equipment && request.resource.data.title.matches('^Fault: .*')
+              && managerUser(request.resource.data.assignee))
+          // a reading outside a supervisor's limit: the limit names this work order in the same write
+          || (request.resource.data.source == 'Limit' && readsPages() && request.resource.data.limitId is string
+              && exists(/databases/$(db)/documents/limits/$(request.resource.data.limitId))
+              && getAfter(/databases/$(db)/documents/limits/$(request.resource.data.limitId)).data.openTask == id
+              && request.resource.data.assignee == get(/databases/$(db)/documents/limits/$(request.resource.data.limitId)).data.assignee
+              && assignableUser(request.resource.data.assignee)));
       allow update: if validTask(request.resource.data, id) && (
           (isManager() && (request.resource.data.assignee == resource.data.assignee || assignableUser(request.resource.data.assignee)))
           || (authed() && workerUpdate(resource.data, request.resource.data, id)))
@@ -217,7 +234,9 @@ service cloud.firestore {
       allow update: if request.resource.data.keys().hasOnly(['n']) && request.resource.data.n == resource.data.n + 1 && countRight(name);
     }
     function countRight(name) {
-      return (name == 'tasks' && can('tasks')) || (name == 'requests' && authed()) || (name == 'templates' && isManager());
+      // tasks: also operators (fault work orders) and readers (limit work orders); the task rules decide what they may create
+      return (name == 'tasks' && (can('tasks') || (authed() && (me().equipment != '' || readsPages()))))
+        || (name in ['requests', 'downtime'] && authed()) || (name in ['templates', 'limits'] && isManager());
     }
 
     match /requests/{id} {
@@ -247,6 +266,122 @@ service cloud.firestore {
       allow create: if authed() && request.resource.data.from == uname() && request.resource.data.at == request.time
         && request.resource.data.keys().hasOnly(['kind', 'id', 'title', 'by', 'from', 'at', 'equipment', 'priority', 'status', 'order', 'text'])
         && str(request.resource.data.kind, 30) && str(request.resource.data.title, 140) && str(request.resource.data.get('text', ''), 140);
+    }
+
+    // ================= phase 3: readings, daily checks, meters, downtime, limits =================
+
+    // Reading pages (Amp / Vibration / Thermo): supervisors, managers and technicians.
+    function readsPages() {
+      return authed() && me().role in ['Supervisor', 'Operations Manager', 'Mech-Technician', 'Elec-Technician'];
+    }
+    // A working day no more than a week back (and not after tomorrow, for clocks a little ahead).
+    function recentDay(iso) {
+      let p = iso.split('-');
+      return iso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && timestamp.date(int(p[0]), int(p[1]), int(p[2])) <= request.time + duration.value(1, 'd')
+        && timestamp.date(int(p[0]), int(p[1]), int(p[2])) >= request.time - duration.value(9, 'd');
+    }
+    function pagePath(page) { return /databases/$(db)/documents/pages/$(page); }
+
+    match /pages/{page} {
+      allow read: if authed();
+      allow create, update: if isManager() && page in ['Amp Rec', 'Vibration Rec', 'Thermo Rec'] && request.resource.data.page == page
+        && request.resource.data.keys().hasOnly(['page', 'layout', 'refHeader', 'rows', 'rowIds', 'updated', 'updatedBy'])
+        && request.resource.data.rows is list && request.resource.data.rows.size() <= 600
+        && request.resource.data.rowIds is list && stamped(request.resource.data);
+    }
+    // One document per page per day: { values: { "<row>": "reading" } }. Each reading is a merge of one field.
+    match /readings/{id} {
+      allow read: if readsPages();
+      allow create, update: if readsPages() && request.resource.data.page in ['Amp Rec', 'Vibration Rec', 'Thermo Rec']
+        && id == request.resource.data.page + '__' + request.resource.data.iso
+        && (recentDay(request.resource.data.iso) || isManager())
+        && request.resource.data.keys().hasOnly(['page', 'iso', 'values', 'by', 'updatedAt'])
+        && request.resource.data.values.keys().hasOnly(get(pagePath(request.resource.data.page)).data.rowIds)
+        && request.resource.data.by is list && uname() in request.resource.data.by && request.resource.data.by.size() <= 30
+        && request.resource.data.updatedAt == request.time
+        && (resource == null || request.resource.data.by.hasAll(resource.data.by));
+    }
+    match /readingLogs/{id} {
+      allow read: if readsPages();
+      allow create, update: if readsPages() && request.resource.data.username == uname()
+        && id == request.resource.data.page + '__' + request.resource.data.iso + '__' + uname() && recentDay(request.resource.data.iso)
+        && request.resource.data.keys().hasOnly(['page', 'iso', 'username', 'userId', 'name', 'at', 'filled', 'total', 'updatedAt']);
+    }
+
+    // Daily checks: the operator of that equipment fills them; managers read them.
+    match /checklists/{type} {
+      allow read: if authed();
+      allow create, update: if isManager() && type in ['Forklift', 'Bobcat'] && request.resource.data.type == type
+        && request.resource.data.keys().hasOnly(['type', 'items', 'units', 'updated', 'updatedBy'])
+        && request.resource.data.items is list && request.resource.data.units is list && stamped(request.resource.data);
+    }
+    match /checks/{id} {
+      allow read: if isManager() || (authed() && me().equipment == resource.data.type);
+      allow create, update: if authed() && me().equipment != '' && request.resource.data.type == me().equipment
+        && request.resource.data.by == uname()
+        && id == request.resource.data.type + '__' + request.resource.data.unit + '__' + request.resource.data.iso
+        && request.resource.data.unit in get(/databases/$(db)/documents/checklists/$(request.resource.data.type)).data.units
+        && recentDay(request.resource.data.iso) && str(request.resource.data.faultTask, 20) && str(request.resource.data.faults, 4000)
+        && request.resource.data.keys().hasOnly(['type', 'unit', 'iso', 'at', 'by', 'userId', 'operator', 'status', 'faults', 'values',
+                                                 'answers', 'faultTask', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // Meters (running hours and others): people with the equipment right.
+    match /meters/{id} {
+      allow read: if can('equipment');
+      allow create: if can('equipment') && request.resource.data.by == uname() && request.resource.data.reading is number
+        && request.resource.data.keys().hasOnly(['at', 'ms', 'no', 'equipment', 'reading', 'by', 'note', 'meter', 'unit', 'atServer'])
+        && str(request.resource.data.note, 200) && request.resource.data.atServer == request.time;
+    }
+
+    match /settings/causes {
+      allow read: if authed();
+      allow create, update: if isManager() && request.resource.data.keys().hasOnly(['list', 'updated', 'updatedBy'])
+        && request.resource.data.list is list && request.resource.data.list.size() <= 40 && stamped(request.resource.data);
+    }
+
+    // Downtime. Switching an asset offline / online: the equipment right, or the person holding an open work order on it
+    // (named in "via"). The offline/<asset> marker can only be created when it is not there: never offline twice.
+    function downRight(no, via) {
+      return can('equipment') || (authed() && via is string && via != '' && exists(taskPath(via))
+        && get(taskPath(via)).data.assignee == uname() && get(taskPath(via)).data.status in ['Open', 'In progress']
+        && (get(taskPath(via)).data.equipmentNo == no || no in get(taskPath(via)).data.get('assetNos', [])));
+    }
+    function offlinePath(key) { return /databases/$(db)/documents/offline/$(key); }
+    match /downtime/{id} {
+      allow read: if authed();
+      allow create: if id.matches('^D[0-9]{4,}$') && request.resource.data.id == id && request.resource.data.status == 'Offline'
+        && request.resource.data.startedBy == uname() && downRight(request.resource.data.no, request.resource.data.via)
+        && getAfter(offlinePath(request.resource.data.key)).data.id == id
+        && request.resource.data.keys().hasOnly(['id', 'key', 'no', 'equipment', 'type', 'cause', 'started', 'ended', 'minutes', 'note',
+                                                 'order', 'startedBy', 'endedBy', 'status', 'via', 'updatedAt'])
+        && request.resource.data.type in ['Unplanned', 'Planned'] && str(request.resource.data.note, 300);
+      allow update: if resource.data.status == 'Offline' && request.resource.data.status == 'Online'
+        && request.resource.data.endedBy == uname() && downRight(resource.data.no, request.resource.data.via)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ended', 'minutes', 'status', 'endedBy', 'via', 'note', 'order', 'updatedAt'])
+        && !existsAfter(offlinePath(resource.data.key)) && str(request.resource.data.note, 300);
+    }
+    match /offline/{key} {
+      allow read: if authed();
+      allow create: if authed() && request.resource.data.keys().hasOnly(['id', 'no', 'since', 'type', 'cause', 'via'])
+        && getAfter(/databases/$(db)/documents/downtime/$(request.resource.data.id)).data.status == 'Offline'
+        && getAfter(/databases/$(db)/documents/downtime/$(request.resource.data.id)).data.key == key
+        && getAfter(/databases/$(db)/documents/downtime/$(request.resource.data.id)).data.no == request.resource.data.no;
+      allow delete: if authed() && getAfter(/databases/$(db)/documents/downtime/$(resource.data.id)).data.status == 'Online';
+    }
+
+    // Reading limits: the supervisor sets them; whoever saves an odd reading links the work order it made.
+    match /limits/{id} {
+      allow read: if authed();
+      allow create, update: if isManager() && id.matches('^LM-[0-9]{3,}$') && request.resource.data.id == id
+        && request.resource.data.page in ['Amp Rec', 'Vibration Rec', 'Thermo Rec'] && request.resource.data.row is number
+        && request.resource.data.active is bool && assignableUser(request.resource.data.assignee) && stamped(request.resource.data);
+      allow update: if readsPages() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['openTask'])
+        && getAfter(taskPath(request.resource.data.openTask)).data.limitId == id
+        && (resource.data.openTask == '' || !exists(taskPath(resource.data.openTask))
+            || get(taskPath(resource.data.openTask)).data.status in ['Done', 'Cancelled']);
     }
 
     // everything else: closed

@@ -356,6 +356,10 @@ function exportFromOldApp() {
   [['#', 'Part/Item No.', 'Brand', 'Description', '# Quantity'], ['1', 'E-100', 'ABB', 'Contactor 24V', '5'], ['2', 'E-200', 'Siemens', 'Relay', '']].forEach(r => el.appendRow(r));
   const me = sp.insertSheet('Mechanical'); me.id = 1717920569;
   [['Part No.', 'Part Name', 'Required Qty', 'Available Qty', 'Used Qty', 'Remaining Qty', 'Status', 'Machine'], ['M-7', 'Shredder blade', '5', '20', '2', '18', 'OK', 'Shredder']].forEach(r => me.appendRow(r));
+  // the Amp reading page as the old app keeps it: row 1 dates, row 2 who, readings from row 3, one column per day
+  const amp = rt.addBook('1G4j3H4b95Ou12arlp9u9H9Qa_0iaeevcqu1yYINIORQ', 'Instrument Reading').sheets[0]; amp.setName('Amp Rec');
+  [['#', 'Cable ID', 'Description', 'Ref Value', '26Nov', '27Nov'], ['', '', '', '', 'tech1', 'tech1'],
+   ['S1000 Shredder', '', '', '', '', ''], ['1', 'C-1', 'Main motor', '40 A', '40', '41.5'], ['2', 'C-2', 'Fan', '8 A', '', '8']].forEach(r => amp.appendRow(r));
   const text = rt.api ? vmEval(rt) : null;
   return JSON.parse(text);
 }
@@ -372,6 +376,10 @@ await test('export.gs (real Code.gs in the mock) writes the basics with PINs and
   assert.deepStrictEqual(data.equipment.map(e => e.name), ['Shredder', 'Split AC #1', 'Old press']);
   assert.strictEqual(data.equipment[2].deleted, true);
   assert.strictEqual(data.spares.electrical.length, 2); assert.strictEqual(data.spares.mechanical[0].no, 'M-7');
+  assert.deepStrictEqual(data.pages.map(p => p.page), ['Amp Rec']);
+  assert.deepStrictEqual(data.pages[0].rows, [{ section: 'S1000 Shredder' }, { row: 4, id: 'C-1', desc: 'Main motor', ref: '40 A' }, { row: 5, id: 'C-2', desc: 'Fan', ref: '8 A' }]);
+  assert.strictEqual(data.pages[0].refHeader, 'Ref Value');
+  assert.deepStrictEqual(data.pages[0].days, [{ iso: '2026-11-26', values: { 4: '40' } }, { iso: '2026-11-27', values: { 4: '41.5', 5: '8' } }]);
 });
 await test('import: people sign in with their old PINs, items arrive once, bad rows reported', async () => {
   const data = exportFromOldApp();

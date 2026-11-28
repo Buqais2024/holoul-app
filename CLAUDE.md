@@ -107,15 +107,17 @@ https://claude.ai/artifact/5tHdFYaFgkm7KkkmoB3BuQ
 Muaz decided (2026-11-28) to move to Firebase on the **free Spark plan** (no Cloud Functions, no Storage), moving
 only the basics (users, equipment, spare parts); old tasks and readings stay in Sheets. The live app is untouched.
 Plan, phases and data model: `firebase/PLAN.md`. Phase 1 (sign-in, employees, equipment, spares, photos,
-export/import) and phase 2 (work orders, requests, comments, templates, in-app inbox) are built and tested;
-not wired into the UI yet (phase 6 — see "Notes for phase 6" in PLAN.md).
+export/import), phase 2 (work orders, requests, comments, templates, in-app inbox) and phase 3 (reading pages,
+daily checks, meters, downtime, reading limits) are built and tested; not wired into the UI yet (phase 6 — see
+"Notes for phase 6" in PLAN.md).
 
 - `firebase/fbapi.js` — the backend running in the browser; same action names and answers as `Code.gs`.
 - `firebase/firestore.rules` — the security boundary (no server). Every new action needs its rules + raw-write tests.
 - `firebase/export.gs` — read-only exporter, added as a second file to the Apps Script project at cutover.
 - Tests: `cd firebase/test && npm install && npm test` (Firestore + Auth emulators, project `demo-holoul`).
-  Suites: `api.test.mjs` (phase 1), `tasks.test.mjs` (phase 2); shared plumbing in `helpers.mjs`.
-  Rule mutants should each fail a suite: weaken one rule, run, restore.
+  Suites: `api.test.mjs` (phase 1), `tasks.test.mjs` (phase 2), `readings.test.mjs` (phase 3); shared plumbing in
+  `helpers.mjs`. Rule mutants should each fail a suite. Never edit `firestore.rules` to make a mutant: write it to
+  `mutant.rules` with a `mutant.json` config pointing at it (both git-ignored), so a killed run leaves the real rules intact.
 
 ## Conventions
 

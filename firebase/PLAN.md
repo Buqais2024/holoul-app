@@ -45,8 +45,8 @@ every rule that protects data in `Code.gs` (`withUser`, `isManager`, permission 
 
 1. **Foundation** — config, rules, sign-in, employees, equipment, spare parts, photos, data export/import. ← *done*
 2. **Work orders** — tasks (create/edit/start/done/approve), history, comments, templates, work requests. ← *done*
-3. **Readings & checks** — readings (new structure, one document per reading), daily checklists, limits & alerts,
-   meters, downtime.
+3. **Readings & checks** — reading pages (one document per page per day), daily checklists, limits & alerts,
+   meters, downtime. ← *done*
 4. **Stock & purchasing** — part movements, vendors, purchase orders, procedures, team schedule / time off.
 5. **PM, dashboard & reports** — repeating tasks and automation cycle, PM calendar / compliance, dashboard,
    reports and cost per machine (CSV download).
@@ -95,3 +95,27 @@ finished job; title, assignee, flags and approval are the supervisor's.
   writes: offline, Firestore shows the change at once and sends it later, but the call only answers when the server
   has it — so the outbox in sync.js must treat a pending Firestore write as "queued", not as a timeout.
 - `offWarning` (person not working on the due day) comes back with the schedule in phase 4.
+
+## Collections (phase 3)
+
+| Path | Fields |
+|---|---|
+| `pages/{Amp Rec,Vibration Rec,Thermo Rec}` | layout, refHeader, rows[] (the rows of the old sheet; each keeps its number), rowIds[] — supervisor writes |
+| `readings/{page}__{yyyy-MM-dd}` | values { "<row>": "reading" }, by[] — each reading is a one-field merge (offline, two people per day) |
+| `readingLogs/{page}__{day}__{username}` | "Complete task": filled, total, at |
+| `checklists/{Bobcat,Forklift}` | items[] (section, item, input, weekly, photo), units[] — supervisor writes |
+| `checks/{type}__{unit}__{day}` | one daily check: values, answers, status, faults, faultTask — the operator of that equipment |
+| `meters/{auto}` | at, no, reading, meter, unit, note — people with the equipment right |
+| `settings/causes` | list[] of failure causes (a starter list until the supervisor saves one) |
+| `downtime/{D0001}` | as `downtimeOut`, plus key and via (the work order that gave a technician the right) |
+| `offline/{asset}` | marker while an asset is offline; create-only, so an asset is never offline twice |
+| `limits/{LM-001}` | page, row, label, min, max, assignee, priority, active, openTask |
+
+- Readings may be written up to 7 days back (rules: `recentDay`), as `MAX_BACK_DAYS` in Code.gs. Only an import
+  writes older days.
+- A failed daily check and a reading outside its limit make a numbered work order, which needs a connection. Offline,
+  the check or reading is still saved and no work order is made; the supervisor's daily run (phase 5) must sweep
+  `checks` with faults and no `faultTask`, and readings over a limit with no open work order.
+- The import also brings the reading layouts with their last 10 days (for the "odd reading" hints), the checklists,
+  limits (renumbered), failure causes and each asset's latest running hours. Production needs the composite index in
+  `firestore.indexes.json` (readings: page ↑, iso ↓).

@@ -27,6 +27,14 @@
   const CATEGORIES = ['', 'Mechanical', 'Electrical', 'Cleaning', 'Safety', 'Other'];
   const TASK_LINKS = ['', 'Amp Rec', 'Vibration Rec', 'Thermo Rec', 'Bobcat', 'Forklift'];
   const STATUS_RANK = { 'In progress': 0, 'Open': 1, 'Done': 2, 'Cancelled': 3 };
+  const RECORD_PAGES = ['Amp Rec', 'Vibration Rec', 'Thermo Rec'];
+  const PAGE_LAYOUTS = { 'Amp Rec': 'list', 'Vibration Rec': 'vibration', 'Thermo Rec': 'grouped' };
+  const CHECK_TYPES = ['Forklift', 'Bobcat'];
+  const MAX_BACK_DAYS = 7;              // oldest day a late upload may write to
+  const HOURS_METER = 'Running hours';
+  const DOWNTIME_TYPES = ['Unplanned', 'Planned'];
+  const DEFAULT_CAUSES = ['Mechanical wear', 'Electrical fault', 'Operator error', 'Lack of lubrication', 'Material jam', 'Power loss',
+                          'Sensor fault', 'Planned maintenance', 'Other'];
   const PHOTO_REF = /^fbphoto:[A-Za-z0-9_-]{1,120}$/;    // a photo kept in Firestore (uploads/<id>)
   const VOICE_REF = 'fbvoice:';
   const MAIL_DOMAIN = 'holoul.app';
@@ -86,6 +94,23 @@
     return v('year') + '-' + v('month') + '-' + v('day') + ' ' + v('hour') + ':' + v('minute');
   }
   const cleanDate = s => { s = String(s || '').trim(); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''; };
+  const isoNoon = iso => new Date(iso + 'T09:00:00Z');   // noon in Riyadh
+  const addDays = (iso, n) => new Date(isoNoon(iso).getTime() + n * 864e5).toISOString().slice(0, 10);
+  /** "Sun 29 Nov 2026", like 'EEE d MMM yyyy' in Code.gs. */
+  function longDate(iso) {
+    const p = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).formatToParts(isoNoon(iso));
+    const v = t => (p.filter(x => x.type === t)[0] || {}).value;
+    return v('weekday') + ' ' + v('day') + ' ' + v('month') + ' ' + v('year');
+  }
+  const stampMs = s => Date.parse(String(s).replace(' ', 'T') + ':00Z');
+  const minutesBetween = (a, b) => { const d = Math.round((stampMs(b) - stampMs(a)) / 60000); return isFinite(d) && d > 0 ? d : 0; };
+  const numOf = v => { const s = String(v == null ? '' : v).trim().replace(',', '.'); return s !== '' && isFinite(Number(s)) ? Number(s) : null; };
+  /** Promise with a time limit: some steps (a numbered work order) need the server; offline they give up instead of hanging. */
+  function within(ms, p) {
+    let t;
+    return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('No connection — try again when online')), ms); })])
+      .finally(() => clearTimeout(t));
+  }
   const yes = v => v === true || v === 'Yes' || v === 'true';
   /** Labor hours: 0–999, quarter-hour steps; '' when not given. */
   function cleanHours(v) {
@@ -126,7 +151,7 @@
     const shrink = opts.shrink || (async d => ({ data: d, thumb: '' }));   // the browser loader passes a canvas resizer
     const now = opts.now || (() => new Date());
     const failDelay = opts.failDelay == null ? 800 : opts.failDelay;
-    const { doc, getDoc, getDocs, collection, query, where, writeBatch, runTransaction, serverTimestamp } = sdk;
+    const { doc, getDoc, getDocs, collection, query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp } = sdk;
 
     const ref = (...p) => doc(db, ...p);
     const stamp = me => ({ updated: serverTimestamp(), updatedBy: me.username });
@@ -577,7 +602,7 @@
       if (f.needNote != null) t.needNote = yes(f.needNote);
       if (f.needPhoto != null) t.needPhoto = yes(f.needPhoto);
       if (f.needSignature != null && t.status !== 'Done') t.needSignature = yes(f.needSignature);
-      if (f.assets != null && t.status !== 'Done') t.assets = await cleanAssets(f.assets, t);
+      if (f.assets != null && t.status !== 'Done') { t.assets = await cleanAssets(f.assets, t); t.assetNos = t.assets.map(a => a.no); }
       if (f.procedure != null && t.status !== 'Done') {
         const pid = clean(f.procedure, 20);
         if (pid) {
@@ -611,7 +636,7 @@
         link: TASK_LINKS.indexOf(f.link || '') >= 0 ? (f.link || '') : '', status: 'Open', started: '', done: '', doneNote: '', donePhoto: '',
         equipmentNo: clean(f.equipmentNo, 60), line: clean(f.line, 60), location: clean(f.location, 60), category: '', needNote: false,
         needPhoto: false, approval: '', approvalBy: '', hours: '', source: clean(f.source, 30), assets: [], needSignature: false,
-        signed: false, signedName: '', procedure: '', mentioned: [], ...taskStamp(user)
+        signed: false, signedName: '', procedure: '', mentioned: [], assetNos: [], limitId: '', ...taskStamp(user)
       };
       await applyTaskExtras(t, f, true);
       const id = await runTransaction(db, async tx => {
@@ -952,6 +977,525 @@
       return { ok: true, messages, openTasks };
     }
 
+    /* ================= phase 3: readings, daily checks, meters, downtime, limits ================= */
+
+    /** The working day of a reading. No date = today. Future = today. Too old = error. */
+    function workDate(s) {
+      const today = todayIso(now());
+      let iso = cleanDate(s) || today;
+      if (iso > today) iso = today;                          // phone clock ahead
+      const back = Math.round((isoNoon(today) - isoNoon(iso)) / 864e5);
+      if (back > MAX_BACK_DAYS) throw new Error('Date ' + iso + ' is more than ' + MAX_BACK_DAYS + ' days old');
+      return { iso, today: iso === today };
+    }
+    const dayId = (page, iso) => page + '__' + iso;
+
+    function checkPage(user, page) {
+      if (RECORD_PAGES.indexOf(page) < 0) throw new Error('This page is not set up yet');
+      if (user.access.indexOf(page) < 0) throw new Error('You do not have access to ' + page);
+    }
+    async function pageDef(page) {
+      const s = await getDoc(ref('pages', page));
+      if (!s.exists()) throw new Error('This page is not set up yet');
+      return s.data();
+    }
+
+    /** The reading points of a page (what the rows of the old sheet were). Supervisor only. Rows keep their number for good,
+     *  so readings and limits stay attached; a section row is a heading. */
+    async function pageSave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change reading pages');
+      f = f || {};
+      const page = f.page;
+      if (RECORD_PAGES.indexOf(page) < 0) throw new Error('Choose a reading page');
+      if (!Array.isArray(f.rows) || !f.rows.length) throw new Error('Add at least one reading');
+      if (f.rows.length > 600) throw new Error('At most 600 rows on a page');
+      const keys = { list: ['id', 'desc', 'ref'], vibration: ['machine', 'part', 'pos', 'posName', 'dir', 'dirName'], grouped: ['group', 'item', 'point'] }[PAGE_LAYOUTS[page]];
+      const seen = {}, rows = [];
+      f.rows.forEach(r => {
+        if (r && r.section != null) { const s = clean(r.section, 120); if (s) rows.push({ section: s }); return; }
+        const n = Number(r && r.row);
+        if (!(n >= 1 && n <= 100000 && Math.floor(n) === n)) throw new Error('Every reading needs a row number');
+        if (seen[n]) throw new Error('Row ' + n + ' is used twice');
+        seen[n] = true;
+        const o = { row: n };
+        keys.forEach(k => { o[k] = clean(r[k], 120); });
+        rows.push(o);
+      });
+      const b = writeBatch(db);
+      b.set(ref('pages', page), { page, layout: PAGE_LAYOUTS[page], refHeader: clean(f.refHeader, 40), rows,
+        rowIds: rows.filter(r => r.row).map(r => String(r.row)), ...stamp(user) });
+      await b.commit();
+      return { ok: true, rows: rows.length };
+    }
+
+    async function completedOn(page, iso) {
+      const logs = (await getDocs(query(collection(db, 'readingLogs'), where('page', '==', page), where('iso', '==', iso)))).docs.map(d => d.data());
+      const last = logs.sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+      return last ? { by: last.name || last.username, at: String(last.at).slice(11, 16), filled: String(last.filled), total: String(last.total) } : null;
+    }
+
+    async function getSheet(user, page, date) {
+      checkPage(user, page);
+      const d = workDate(date);
+      const def = await pageDef(page);
+      const day = await getDoc(ref('readings', dayId(page, d.iso)));
+      const vals = day.exists() ? day.data().values || {} : {};
+      const rows = (def.rows || []).map(r => (r.section ? { section: r.section } : Object.assign({}, r, { value: disp(vals[String(r.row)]) })));
+      // the supervisor's limits and what the last readings looked like, so the phone can warn about an odd value (also offline)
+      try {
+        const limits = {};
+        (await getDocs(query(collection(db, 'limits'), where('page', '==', page)))).docs.map(x => x.data())
+          .filter(l => l.active === true).forEach(l => { limits[l.row] = { min: l.min === '' ? null : Number(l.min), max: l.max === '' ? null : Number(l.max) }; });
+        const prev = (await getDocs(query(collection(db, 'readings'), where('page', '==', page), where('iso', '<', d.iso), orderBy('iso', 'desc'), limit(10))))
+          .docs.map(x => x.data().values || {});
+        rows.forEach(r => {
+          if (!r.row) return;
+          if (limits[r.row]) r.limit = limits[r.row];
+          if (prev.length < 3) return;
+          const nums = prev.map(v => numOf(v[String(r.row)])).filter(v => v !== null).sort((a, b) => a - b);
+          if (nums.length >= 3) r.usual = { lo: nums[0], hi: nums[nums.length - 1], med: nums[Math.floor(nums.length / 2)], n: nums.length };
+        });
+      } catch (err) { /* hints only: the page still opens */ }
+      return { ok: true, sheet: page, layout: def.layout, iso: d.iso, refHeader: def.refHeader || '', date: longDate(d.iso),
+               column: day.exists() ? d.iso : null, checkedBy: day.exists() ? (day.data().by || []).join(', ') : '',
+               completed: await completedOn(page, d.iso).catch(() => null), rows };
+    }
+
+    /** One reading into its day. A merge of one field, so it works offline and two people can fill the same day. */
+    async function saveReading(user, page, row, value, date) {
+      checkPage(user, page);
+      const d = workDate(date);
+      const def = await pageDef(page);
+      row = Number(row);
+      if ((def.rowIds || []).indexOf(String(row)) < 0) throw new Error('Invalid row');
+      const v = clean(value, 30);
+      const b = writeBatch(db);
+      b.set(ref('readings', dayId(page, d.iso)), { page, iso: d.iso, values: { [String(row)]: v }, by: sdk.arrayUnion(user.username),
+        updatedAt: serverTimestamp() }, { merge: true });
+      await b.commit();
+      let limitTask = '';
+      const n = numOf(v);
+      if (n !== null) { try { limitTask = await within(10000, limitCheck(user, page, row, n, d.iso)); } catch (err) { limitTask = ''; } }
+      return { ok: true, row, value: v, column: d.iso, date: d.iso, limitTask };
+    }
+
+    /** "Complete task" for a day. Sending it again updates the same entry. */
+    async function completeTask(user, page, date) {
+      const d = workDate(date);
+      const data = await getSheet(user, page, d.iso);
+      const items = data.rows.filter(r => !r.section), filled = items.filter(r => r.value !== '').length;
+      const b = writeBatch(db);
+      b.set(ref('readingLogs', dayId(page, d.iso) + '__' + user.username), { page, iso: d.iso, username: user.username, userId: String(user.id),
+        name: user.name, at: nowText(), filled, total: items.length, updatedAt: serverTimestamp() });
+      await b.commit();
+      return { ok: true, filled, total: items.length, date: d.iso, completed: await completedOn(page, d.iso) };
+    }
+
+    /* ---- daily equipment checks (Bobcat, Forklift) ---- */
+    function checkAccess(user, type) {
+      if (user.access.indexOf(type) < 0) throw new Error('You do not have access to ' + type);
+    }
+    async function checklistDef(type) {
+      const s = await getDoc(ref('checklists', type));
+      if (!s.exists()) throw new Error('No checklist for ' + type);
+      return s.data();
+    }
+    const checkId = (type, unit, iso) => type + '__' + unit + '__' + iso;   // units never hold "/" (see checklistSave)
+
+    /** Supervisor: the checklist items and the units of one equipment type. */
+    async function checklistSave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change the daily checks');
+      f = f || {};
+      if (CHECK_TYPES.indexOf(f.type) < 0) throw new Error('Choose Forklift or Bobcat');
+      const items = [], names = {};
+      (f.items || []).forEach(it => {
+        const item = clean(it && it.item, 80);
+        if (!item) return;
+        if (names[lc(item)]) throw new Error('"' + item + '" is in the list twice');
+        names[lc(item)] = true;
+        items.push({ section: clean(it.section, 80), item, input: it.input === 'reading' ? 'reading' : 'check', weekly: !!it.weekly,
+                     photo: ['required', 'optional'].indexOf(it.photo) >= 0 ? it.photo : 'no' });
+      });
+      const units = [];
+      (f.units || []).forEach(u => {
+        u = clean(u, 40);
+        if (/[\/]|__/.test(u)) throw new Error('A unit name cannot contain "/" or "__"');
+        if (u && units.indexOf(u) < 0) units.push(u);
+      });
+      if (!items.length) throw new Error('Add at least one checklist item');
+      if (!units.length) throw new Error('Add at least one unit');
+      const b = writeBatch(db);
+      b.set(ref('checklists', f.type), { type: f.type, items, units, ...stamp(user) });
+      await b.commit();
+      return { ok: true };
+    }
+
+    async function getChecklist(user, type, unit) {
+      checkAccess(user, type);
+      const def = await checklistDef(type);
+      const items = def.items || [], units = def.units || [];
+      if (!units.length) throw new Error('No ' + type + ' units listed in the Units tab');
+      unit = units.indexOf(unit) >= 0 ? unit : units[0];
+      const today = todayIso(now()), since = addDays(today, -180);
+      const logs = (await getDocs(query(collection(db, 'checks'), where('type', '==', type), where('unit', '==', unit)))).docs.map(d => d.data())
+        .filter(r => r.iso >= since).sort((a, b) => String(a.iso).localeCompare(String(b.iso)));
+      let todayEntry = null;
+      const last = {}, weeklyLast = {};
+      logs.forEach(r => {
+        const vals = r.values || {};
+        if (r.iso === today) {
+          todayEntry = { at: String(r.at).slice(11, 16), by: r.operator, status: r.status, values: {}, faults: r.faults || '' };
+          items.forEach(it => {
+            if (vals[it.item] != null) todayEntry.values[it.item] = disp(vals[it.item]);
+            if (vals[it.item + ' Photo']) todayEntry.values[it.item + ' Photo'] = vals[it.item + ' Photo'];
+          });
+          return;
+        }
+        items.forEach(it => {
+          const val = disp(vals[it.item]).trim();
+          if (it.input === 'reading' && val !== '') last[it.item] = { value: val, date: r.iso, by: r.operator };
+          if (it.weekly && val === '✓') weeklyLast[it.item] = r.iso;
+        });
+      });
+      return { ok: true, type, unit, units, items, date: longDate(today), today, todayEntry, last, weeklyLast };
+    }
+
+    /** A failed check makes one work order for the supervisor. Needs a connection (it is numbered); offline the check is
+     *  still saved, and the supervisor's daily run picks up checks that have faults but no work order (phase 5). */
+    async function faultTaskFor(user, type, unit, iso, faults) {
+      const people = (await allUsers()).filter(u => u.active);
+      const boss = people.filter(u => u.role === 'Supervisor')[0] || people.filter(u => u.role === 'Operations Manager')[0];
+      if (!boss) return '';
+      const title = ('Fault: ' + type + ' ' + unit + ' · ' + iso).slice(0, 140);
+      const t = { created: nowText(), createdBy: user.username, creatorName: user.name, assignee: boss.username, assigneeName: boss.name,
+        title, details: (faults.join('\n').slice(0, 1950) + '\n(Found by ' + user.name + ')').slice(0, 2000), equipment: unit,
+        priority: 'High', due: addDays(todayIso(now()), 1), link: TASK_LINKS.indexOf(type) >= 0 ? type : '', status: 'Open', started: '',
+        done: '', doneNote: '', donePhoto: '', equipmentNo: '', line: '', location: '', category: 'Other', needNote: false, needPhoto: false,
+        approval: '', approvalBy: '', hours: '', source: 'Check', assets: [], assetNos: [], needSignature: false, signed: false, signedName: '',
+        procedure: '', mentioned: [], limitId: '', ...taskStamp(user) };
+      const id = await runTransaction(db, async tx => {
+        const id = 'T-' + String(await nextNo(tx, 'tasks')).padStart(4, '0');
+        tx.set(ref('tasks', id), Object.assign(t, { id }));
+        return id;
+      });
+      const b = writeBatch(db);
+      addHistory(b, id, 'Created', user, 'Failed check ' + type + ' ' + unit);
+      notify(b, user, boss.username, { kind: 'assigned', id, title, equipment: unit, priority: 'High', by: user.name });
+      await b.commit();
+      return id;
+    }
+
+    async function submitCheck(user, type, unit, data, date) {
+      checkAccess(user, type);
+      const d = workDate(date);
+      const def = await checklistDef(type);
+      const items = def.items || [];
+      if ((def.units || []).indexOf(unit) < 0) throw new Error('Unknown unit ' + unit);
+      data = data || {};
+      const ans = data.answers || {};
+      const missing = [];
+      items.forEach(it => {
+        const a = ans[it.item] || {};
+        if (it.input === 'reading') {
+          if (String(a.value || '').trim() === '') missing.push(it.item);
+          if (it.photo === 'required' && !a.photo) missing.push(it.item + ' photo');
+        } else if (!it.weekly && !a.v) missing.push(it.item);
+        if (a.v === 'fault' && !String(a.note || '').trim()) missing.push(it.item + ' (describe the fault)');
+      });
+      if (missing.length) return { ok: false, error: 'Please complete: ' + missing.join(', ') };
+      const values = {}, faults = [], answers = {};
+      items.forEach(it => {
+        const a = ans[it.item] || {};
+        const photo = a.photo && (PHOTO_REF.test(String(a.photo)) || /^https:\/\/\S+$/.test(String(a.photo))) ? String(a.photo).slice(0, 300) : '';
+        answers[it.item] = { v: clean(a.v, 10), note: clean(a.note, 300), value: clean(a.value, 30), photo };
+        if (it.input === 'reading') {
+          values[it.item] = clean(a.value, 30);
+          if (photo) values[it.item + ' Photo'] = photo;
+        } else {
+          values[it.item] = a.v === 'ok' ? '✓' : a.v === 'fault' ? '✗' : '';
+          if (a.v === 'fault') faults.push(it.item + ': ' + String(a.note).trim() + (photo ? ' (photo: ' + photo + ')' : ''));
+        }
+      });
+      const r = ref('checks', checkId(type, unit, d.iso));
+      const before = await getDoc(r).catch(() => null);
+      let faultTask = before && before.exists() ? before.data().faultTask || '' : '';
+      if (faults.length && !faultTask) { try { faultTask = await within(10000, faultTaskFor(user, type, unit, d.iso, faults)); } catch (err) { faultTask = ''; } }
+      const status = faults.length ? 'Action required (' + faults.length + ')' : 'OK';
+      const at = nowText();
+      const b = writeBatch(db);
+      b.set(r, { type, unit, iso: d.iso, at, by: user.username, userId: String(user.id), operator: user.name, status, faults: faults.join('\n').slice(0, 4000),
+                 values, answers, faultTask, updatedAt: serverTimestamp() });
+      await b.commit();
+      return { ok: true, faultTask, status, faults: faults.length, at: at.slice(11, 16), by: user.name, date: d.iso };
+    }
+
+    /* ---- meters: running hours (and other meters) per asset ---- */
+    const isHoursName = n => { const x = lc(n); return x === '' || x === lc(HOURS_METER); };
+    const meterOut = r => ({ at: r.at, no: r.no, equipment: r.equipment, reading: Number(r.reading), by: r.by, note: r.note || '',
+      meter: isHoursName(r.meter) ? HOURS_METER : r.meter, unit: isHoursName(r.meter) ? 'h' : (r.unit || '') });
+    async function meterRows(no) {
+      return (await getDocs(query(collection(db, 'meters'), where('no', '==', no)))).docs.map(d => d.data())
+        .sort((a, b) => String(a.at).localeCompare(String(b.at)) || (a.ms || 0) - (b.ms || 0));
+    }
+    /** Latest running hours of an asset: the newest of the daily checks ("Hour Meter Reading") and the meter readings. */
+    async function latestHourMeter(no) {
+      no = clean(no, 60);
+      if (!no) return null;
+      let best = null, bestTs = '';
+      const take = (ts, raw) => { const v = numOf(raw); if (v === null) return; if (best === null || String(ts) >= bestTs) { best = v; bestTs = String(ts); } };
+      try {
+        (await getDocs(query(collection(db, 'checks'), where('unit', '==', no)))).docs.forEach(x => take(x.data().at, (x.data().values || {})['Hour Meter Reading']));
+      } catch (err) { /* this person cannot read the daily checks */ }
+      (await meterRows(no)).forEach(r => { if (isHoursName(r.meter)) take(r.at, r.reading); });
+      return best;
+    }
+    async function meterAdd(user, f) {
+      if (!canSeeEquipment(user)) throw new Error('You do not have access to equipment');
+      f = f || {};
+      const no = clean(f.no, 60);
+      const eq = (await equipmentList(false)).filter(e => e.no && e.no === no)[0];
+      if (!eq) throw new Error('Choose equipment that has a number');
+      const name = clean(f.name, 40) || HOURS_METER, hours = isHoursName(name), unit = hours ? 'h' : clean(f.unit, 12);
+      const n = numOf(f.reading);
+      if (n === null || n < 0 || n > 10000000) throw new Error(hours ? 'Enter the meter reading in hours' : 'Enter the meter reading');
+      const rows = await meterRows(no), seen = {};
+      rows.forEach(r => { seen[lc(isHoursName(r.meter) ? HOURS_METER : r.meter)] = 1; });
+      if (!seen[lc(hours ? HOURS_METER : name)] && Object.keys(seen).length >= 10) throw new Error('An asset can have at most 10 meters');
+      let last = null;
+      if (hours) last = await latestHourMeter(no);
+      else rows.filter(r => lc(r.meter) === lc(name)).forEach(r => { last = Number(r.reading); });
+      // counters only go up; a lower value needs the "meter replaced" tick (hours only — pressure or temperature go down)
+      if (hours && last !== null && n < last && !f.replaced) throw new Error('Lower than the last reading (' + last + '). Tick "meter replaced" if the meter was changed');
+      const note = clean(f.note, 200) || (hours && last !== null && n < last ? 'Meter replaced' : '');
+      const b = writeBatch(db);
+      b.set(doc(collection(db, 'meters')), { at: nowText(), ms: now().getTime(), no, equipment: eq.name, reading: n, by: user.username, note,
+        meter: hours ? '' : name, unit: hours ? '' : unit, atServer: serverTimestamp() });
+      await b.commit();
+      return { ok: true, last: n, previous: last, meter: hours ? HOURS_METER : name };
+    }
+    async function meterList(user, no) {
+      if (!canSeeEquipment(user)) throw new Error('You do not have access to equipment');
+      no = clean(no, 60);
+      const all = (await meterRows(no)).reverse().map(meterOut);
+      const meters = [], seen = {};
+      all.forEach(r => { const k = lc(r.meter); if (seen[k]) return; seen[k] = 1; meters.push({ name: r.meter, unit: r.unit, latest: r.reading, at: r.at }); });
+      return { ok: true, readings: all.slice(0, 40), meters, latest: await latestHourMeter(no) };
+    }
+
+    /* ---- failure causes (the list people pick from when an asset goes offline) ---- */
+    async function causeRows() {
+      const s = await getDoc(ref('settings', 'causes'));
+      return s.exists() ? s.data().list || [] : DEFAULT_CAUSES.map(name => ({ name, active: true }));
+    }
+    async function causesList(user) {
+      const rows = await causeRows();
+      const out = { ok: true, causes: rows.filter(r => r.active !== false).map(r => r.name) };
+      if (isManager(user)) out.all = rows.map(r => ({ name: r.name, active: r.active !== false }));
+      return out;
+    }
+    async function causesSave(user, list) {
+      if (!isManager(user)) throw new Error('Only a supervisor can change the failure causes');
+      if (!Array.isArray(list)) throw new Error('Nothing to save');
+      const seen = {}, out = [];
+      list.forEach(c => { const name = clean(c && c.name, 60); if (!name || seen[lc(name)]) return; seen[lc(name)] = 1; out.push({ name, active: c.active !== false }); });
+      if (!out.some(r => r.active)) throw new Error('Keep at least one active failure cause');
+      if (out.length > 40) throw new Error('At most 40 failure causes');
+      const b = writeBatch(db);
+      b.set(ref('settings', 'causes'), { list: out, ...stamp(user) });
+      await b.commit();
+      return { ok: true, causes: out.filter(r => r.active).map(r => r.name) };
+    }
+
+    /* ---- downtime: an asset goes offline, then back online ---- */
+    const downtimeOut = r => ({ id: r.id, no: r.no, equipment: r.equipment, type: r.type, cause: r.cause, started: r.started, ended: r.ended || '',
+      minutes: r.status === 'Offline' ? minutesBetween(r.started, nowText()) : (Number(r.minutes) || 0), note: r.note || '', order: r.order || '',
+      startedBy: r.startedBy, endedBy: r.endedBy || '', open: r.status === 'Offline' });
+    /** Assets offline right now: { "SH-1": { id, since, type, cause } }. One small document per offline asset. */
+    async function offlineMap() {
+      const m = {};
+      (await getDocs(collection(db, 'offline'))).docs.forEach(d => { const o = d.data(); m[o.no] = { id: o.id, since: o.since, type: o.type, cause: o.cause }; });
+      return m;
+    }
+    const assetFromList = (list, no) => list.filter(e => e.no && e.no === clean(no, 60))[0] || null;
+    const touches = (t, eq) => lc(t.equipmentNo) === lc(eq.no) || (t.assetNos || []).some(n => lc(n) === lc(eq.no));
+    /** Who may switch an asset offline / online: supervisors, people with the equipment right, and a technician holding an
+     *  open work order on it (that work order is named, so the rules can check it). */
+    async function downtimeRight(user, eq) {
+      if (isManager(user) || canSeeEquipment(user)) return { ok: true, via: '' };
+      const mine = (await getDocs(query(collection(db, 'tasks'), where('assignee', '==', user.username)))).docs.map(d => d.data())
+        .filter(t => (t.status === 'Open' || t.status === 'In progress') && touches(t, eq));
+      return mine.length ? { ok: true, via: mine[0].id } : { ok: false, via: '' };
+    }
+    async function taskExists(id) {
+      try { return (await getDoc(ref('tasks', id))).exists(); } catch (err) { return false; }
+    }
+    async function downtimeStart(user, f) {
+      f = f || {};
+      const eq = assetFromList(await equipmentList(false), f.no);
+      if (!eq) throw new Error('Choose an asset that has a number');
+      const right = await downtimeRight(user, eq);
+      if (!right.ok) throw new Error('You do not have permission to change the status of this asset');
+      const type = DOWNTIME_TYPES.indexOf(f.type) >= 0 ? f.type : 'Unplanned';
+      let cause = clean(f.cause, 60);
+      if (type === 'Planned' && !cause) cause = 'Planned maintenance';
+      if (!cause) throw new Error('Choose the cause');
+      if (!(await causeRows()).some(r => r.active !== false && lc(r.name) === lc(cause))) throw new Error('Choose the cause from the list');
+      if ((await getDoc(ref('offline', safeKey(eq.no)))).exists()) throw new Error('This asset is already offline');
+      const order = clean(f.order, 30);
+      if (order && !(await taskExists(order))) throw new Error('Work order not found');
+      const since = nowText();
+      // the offline marker is created only if it is not there, so an asset can never be offline twice
+      const id = await runTransaction(db, async tx => {
+        const off = await tx.get(ref('offline', safeKey(eq.no)));
+        if (off.exists()) throw new Error('This asset is already offline');
+        const id = 'D' + String(await nextNo(tx, 'downtime')).padStart(4, '0');
+        tx.set(ref('downtime', id), { id, key: safeKey(eq.no), no: eq.no, equipment: eq.name, type, cause, started: since, ended: '', minutes: 0, note: clean(f.note, 300),
+          order, startedBy: user.username, endedBy: '', status: 'Offline', via: right.via, updatedAt: serverTimestamp() });
+        tx.set(ref('offline', safeKey(eq.no)), { id, no: eq.no, since, type, cause, via: right.via });
+        return id;
+      });
+      return { ok: true, id, since };
+    }
+    async function downtimeEnd(user, f) {
+      f = f || {};
+      const eq = assetFromList(await equipmentList(false), f.no);
+      if (!eq) throw new Error('Choose an asset that has a number');
+      const right = await downtimeRight(user, eq);
+      if (!right.ok) throw new Error('You do not have permission to change the status of this asset');
+      const off = await getDoc(ref('offline', safeKey(eq.no)));
+      if (!off.exists()) throw new Error('This asset is not offline');
+      const s = await getDoc(ref('downtime', off.data().id));
+      const row = s.data();
+      const end = nowText(), mins = minutesBetween(row.started, end);
+      const note = clean(f.note, 300), order = clean(f.order, 30) || row.order;
+      if (order && order !== row.order && !(await taskExists(order))) throw new Error('Work order not found');
+      const b = writeBatch(db);
+      b.set(s.ref, Object.assign({}, row, { ended: end, minutes: mins, status: 'Online', endedBy: user.username, via: right.via,
+        note: note ? (row.note ? (row.note + ' → ' + note).slice(0, 300) : note) : row.note, order: order || '', updatedAt: serverTimestamp() }));
+      b.delete(off.ref);
+      await b.commit();
+      return { ok: true, minutes: mins };
+    }
+    /** Downtime of one asset: the open entry, the last 50, and a 90-day summary with causes ranked by lost minutes. */
+    async function downtimeList(user, no) {
+      if (!canSeeEquipment(user)) throw new Error('You do not have access to equipment');
+      no = clean(no, 60);
+      const all = (await getDocs(query(collection(db, 'downtime'), where('no', '==', no)))).docs.map(d => downtimeOut(d.data()))
+        .sort((a, b) => String(b.started).localeCompare(String(a.started)) || String(b.id).localeCompare(String(a.id)));
+      const cutoff = addDays(todayIso(now()), -90);
+      const recent = all.filter(d => String(d.started).slice(0, 10) >= cutoff);
+      const by = {};
+      recent.forEach(d => { const k = d.cause || '—'; by[k] = by[k] || { cause: k, minutes: 0, count: 0 }; by[k].minutes += d.minutes; by[k].count += 1; });
+      const closedUnplanned = recent.filter(d => !d.open && d.type === 'Unplanned');
+      const sum = list => list.reduce((a, d) => a + d.minutes, 0);
+      return { ok: true, open: all.filter(d => d.open)[0] || null, entries: all.slice(0, 50),
+        summary: { days: 90, count: recent.length, minutes: sum(recent), unplanned: sum(recent.filter(d => d.type === 'Unplanned')),
+          planned: sum(recent.filter(d => d.type === 'Planned')),
+          avgRepair: closedUnplanned.length ? Math.round(sum(closedUnplanned) / closedUnplanned.length) : 0,
+          byCause: Object.keys(by).map(k => by[k]).sort((a, b) => b.minutes - a.minutes) } };
+    }
+    /** What anybody who scans an asset's QR code may see: its name, whether it is offline, and their own open work orders on it. */
+    async function assetCard(user, no) {
+      const eq = assetFromList(await equipmentList(false), no);
+      if (!eq) throw new Error('Asset not found');
+      const mine = (await getDocs(query(collection(db, 'tasks'), where('assignee', '==', user.username)))).docs.map(d => d.data())
+        .filter(t => (t.status === 'Open' || t.status === 'In progress') && touches(t, eq))
+        .map(t => ({ id: t.id, title: t.title, status: t.status, priority: t.priority || 'Normal', due: t.due || '' }));
+      const off = await getDoc(ref('offline', safeKey(eq.no)));
+      const right = await downtimeRight(user, eq);
+      return { ok: true, asset: { name: eq.name, no: eq.no, line: eq.line, loc: eq.loc, cat: eq.cat },
+               offline: off.exists() ? { id: off.data().id, since: off.data().since, type: off.data().type, cause: off.data().cause } : null,
+               orders: mine, canDowntime: right.ok, canOpen: !!(isManager(user) || canSeeEquipment(user)) };
+    }
+
+    /* ---- reading limits: a reading outside its limit makes one work order ---- */
+    const limitOut = r => ({ id: r.id, page: r.page, row: Number(r.row), label: r.label || '', min: r.min, max: r.max, assignee: r.assignee,
+      priority: r.priority || 'High', active: r.active !== false, openTask: r.openTask || '' });
+    async function limitRows() { return (await getDocs(collection(db, 'limits'))).docs.map(d => d.data()).filter(r => !r.deleted); }
+    async function limitsList(user) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see reading limits');
+      return { ok: true, limits: (await limitRows()).map(limitOut).sort((a, b) => String(a.id).localeCompare(String(b.id))), assignable: await assignable() };
+    }
+    function cleanLimit(v) {
+      if (v == null || String(v).trim() === '') return '';
+      const n = Number(String(v).replace(',', '.'));
+      if (!isFinite(n)) throw new Error('Limits must be numbers');
+      return String(n);
+    }
+    async function limitSave(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can set reading limits');
+      f = f || {};
+      const rows = await limitRows();
+      if (f.remove) {
+        const r = rows.filter(x => x.id === String(f.id))[0];
+        if (!r) throw new Error('Limit not found');
+        const b = writeBatch(db);
+        b.set(ref('limits', r.id), Object.assign({}, r, { deleted: true, active: false }, stamp(user)));
+        await b.commit();
+        return { ok: true };
+      }
+      if (RECORD_PAGES.indexOf(f.page) < 0) throw new Error('Choose a reading page');
+      const row = Number(f.row);
+      if (!(row >= 1) || !isFinite(row)) throw new Error('Choose a reading row');
+      const min = cleanLimit(f.min), max = cleanLimit(f.max);
+      if (min === '' && max === '') throw new Error('Enter a minimum, a maximum, or both');
+      if (min !== '' && max !== '' && Number(min) > Number(max)) throw new Error('The minimum is higher than the maximum');
+      const who = await assignableOne(f.assignee);
+      if (!who) throw new Error('Choose who gets the work order');
+      let r = f.id ? rows.filter(x => x.id === String(f.id))[0] : null;
+      if (f.id && !r) throw new Error('Limit not found');
+      if (!r && rows.some(x => x.page === f.page && Number(x.row) === row)) throw new Error('This reading already has a limit — edit it instead');
+      const data = { page: f.page, row, label: clean(f.label, 120), min, max, assignee: who.username,
+        priority: PRIORITIES.indexOf(f.priority) >= 0 ? f.priority : 'High', active: f.active !== false, deleted: false, ...stamp(user) };
+      let id;
+      if (r) { id = r.id; const b = writeBatch(db); b.set(ref('limits', id), Object.assign({ id, createdBy: r.createdBy, openTask: r.openTask || '' }, data)); await b.commit(); }
+      else {
+        id = await runTransaction(db, async tx => {
+          const id = 'LM-' + String(await nextNo(tx, 'limits')).padStart(3, '0');
+          tx.set(ref('limits', id), Object.assign({ id, createdBy: user.username, openTask: '' }, data));
+          return id;
+        });
+      }
+      return { ok: true, limit: limitOut(Object.assign({ id, openTask: r ? r.openTask || '' : '' }, data)) };
+    }
+    /** After a reading is saved: one work order when it is outside the limit; none while the last one is still open. */
+    async function limitCheck(user, page, row, value, iso) {
+      const lim = (await getDocs(query(collection(db, 'limits'), where('page', '==', page)))).docs.map(d => d.data())
+        .filter(l => Number(l.row) === Number(row) && l.active === true && !l.deleted)[0];
+      if (!lim) return '';
+      const hi = lim.max !== '' && value > Number(lim.max), lo = lim.min !== '' && value < Number(lim.min);
+      if (!hi && !lo) return '';
+      if (lim.openTask) {
+        const cur = await getDoc(ref('tasks', lim.openTask)).catch(() => null);
+        if (cur && cur.exists() && (cur.data().status === 'Open' || cur.data().status === 'In progress')) return cur.id;
+      }
+      const who = await assignableOne(lim.assignee);
+      if (!who) return '';
+      const label = lim.label || ('row ' + row);
+      const t = { created: nowText(), createdBy: user.username, creatorName: 'Automation', assignee: who.username, assigneeName: who.name,
+        title: (page + ': ' + label + ' = ' + value).slice(0, 140),
+        details: 'Reading ' + value + ' is ' + (hi ? 'above the maximum ' + lim.max : 'below the minimum ' + lim.min) + ' (' + iso + ', entered by ' + user.name + ').',
+        equipment: label.slice(0, 120), priority: PRIORITIES.indexOf(lim.priority) >= 0 ? lim.priority : 'High', due: addDays(todayIso(now()), 1),
+        link: page, status: 'Open', started: '', done: '', doneNote: '', donePhoto: '', equipmentNo: '', line: '', location: '', category: '',
+        needNote: false, needPhoto: false, approval: '', approvalBy: '', hours: '', source: 'Limit', assets: [], assetNos: [], needSignature: false,
+        signed: false, signedName: '', procedure: '', mentioned: [], limitId: lim.id, ...taskStamp(user) };
+      const id = await runTransaction(db, async tx => {
+        const l = await tx.get(ref('limits', lim.id));
+        if (l.data().openTask && l.data().openTask !== lim.openTask) return l.data().openTask;   // someone else just made it
+        const id = 'T-' + String(await nextNo(tx, 'tasks')).padStart(4, '0');
+        tx.set(ref('tasks', id), Object.assign(t, { id }));
+        tx.update(ref('limits', lim.id), { openTask: id });
+        return id;
+      });
+      if (t.id === id) {
+        const b = writeBatch(db);
+        addHistory(b, id, 'Created', user, 'Limit ' + lim.id);
+        notify(b, user, who.username, { kind: 'assigned', id, title: t.title, equipment: label, priority: t.priority, by: 'Automation' });
+        await b.commit();
+      }
+      return id;
+    }
+
     /* ---------- one-time import of the basics (file made by export.gs) ---------- */
 
     /** Users (with their current PINs), equipment, spare parts and photos. Safe to run again:
@@ -1018,6 +1562,71 @@
           kind: 'mechanical', no: clean(p.no, 60), name: clean(p.name, 200), machine: clean(p.machine, 80), required: num(p.required),
           available: num(p.available), used: num(p.used), status: p.deleted ? 'Deleted' : 'Active', seq: i + 1 }])));
 
+      // reading pages (layout + the last days, for the "odd reading" hints), daily checklists, limits, causes, running hours
+      Object.assign(report, { pages: 0, readingDays: 0, checklists: 0, limits: 0, causes: false, meters: 0, notes: [] });
+      for (const p of data.pages || []) {
+        if (RECORD_PAGES.indexOf(p.page) < 0) { report.notes.push('Page skipped: ' + p.page); continue; }
+        tell('Reading page ' + p.page);
+        const pr = ref('pages', p.page);
+        let rowIds;
+        if (!(await getDoc(pr)).exists()) {
+          const rows = (p.rows || []).filter(r => r && (r.section || Number(r.row) >= 1)).slice(0, 600)
+            .map(r => (r.section ? { section: clean(r.section, 120) } : Object.keys(r).reduce((o, k) => { o[k] = k === 'row' ? Number(r.row) : clean(r[k], 120); return o; }, {})));
+          rowIds = rows.filter(r => r.row).map(r => String(r.row));
+          const b = writeBatch(db);
+          b.set(pr, { page: p.page, layout: PAGE_LAYOUTS[p.page], refHeader: clean(p.refHeader, 40), rows, rowIds, ...stamp(user) });
+          await b.commit();
+          report.pages++;
+        } else rowIds = (await getDoc(pr)).data().rowIds || [];
+        for (const d of p.days || []) {
+          const iso = cleanDate(d.iso), dr = ref('readings', dayId(p.page, iso));
+          if (!iso || (await getDoc(dr)).exists()) continue;
+          const values = {};
+          Object.keys(d.values || {}).forEach(k => { if (rowIds.indexOf(String(k)) >= 0) values[String(k)] = clean(d.values[k], 30); });
+          const b = writeBatch(db);
+          b.set(dr, { page: p.page, iso, values, by: [user.username], updatedAt: serverTimestamp() });
+          await b.commit();
+          report.readingDays++;
+        }
+      }
+      for (const c of data.checklists || []) {
+        if (CHECK_TYPES.indexOf(c.type) < 0 || (await getDoc(ref('checklists', c.type))).exists()) continue;
+        const units = (c.units || []).map(u => clean(u, 40)).filter(u => {
+          const ok = u && !/[\/]|__/.test(u);
+          if (u && !ok) report.notes.push('Unit "' + u + '" skipped: rename it without "/"');
+          return ok;
+        });
+        const items = (c.items || []).map(it => ({ section: clean(it.section, 80), item: clean(it.item, 80), input: it.input === 'reading' ? 'reading' : 'check',
+          weekly: !!it.weekly, photo: ['required', 'optional'].indexOf(it.photo) >= 0 ? it.photo : 'no' })).filter(it => it.item);
+        const b = writeBatch(db);
+        b.set(ref('checklists', c.type), { type: c.type, items, units, ...stamp(user) });
+        await b.commit();
+        report.checklists++;
+      }
+      if ((data.limits || []).length && (await limitRows()).length === 0) {
+        for (const l of data.limits) {
+          if (l.active === false && !l.min && !l.max) continue;
+          const r = await limitSave(user, { page: l.page, row: l.row, label: l.label, min: l.min, max: l.max, assignee: l.assignee,
+                                            priority: l.priority, active: l.active !== false }).catch(err => ({ ok: false, error: err.message }));
+          if (r.ok) report.limits++; else report.notes.push('Limit ' + (l.id || '') + ' skipped: ' + r.error);
+        }
+      }
+      if ((data.causes || []).length && !(await getDoc(ref('settings', 'causes'))).exists()) {
+        const r = await causesSave(user, data.causes).catch(() => null);
+        report.causes = !!(r && r.ok);
+      }
+      const eqNames = {};
+      (await equipmentList(true)).forEach(e => { if (e.no) eqNames[e.no] = e.name; });
+      for (const m of data.hourMeters || []) {
+        const no = clean(m.no, 60), v = numOf(m.reading);
+        if (!no || v === null || (await meterRows(no)).length) continue;
+        const b = writeBatch(db);
+        b.set(doc(collection(db, 'meters')), { at: nowText(), ms: now().getTime(), no, equipment: eqNames[no] || no, reading: v, by: user.username,
+          note: 'From the old app', meter: '', unit: '', atServer: serverTimestamp() });
+        await b.commit();
+        report.meters++;
+      }
+
       // photos last: they are the slow part, and a failed one does not stop the rest
       const photos = data.photos || [];
       for (let i = 0; i < photos.length; i++) {
@@ -1037,10 +1646,23 @@
     /* ---------- the door the UI knocks on ---------- */
 
     async function getAll(user) {
-      // Readings and checklists arrive in phase 3 (see PLAN.md).
+      // every page this person can open, so the phone keeps a copy for offline use (as getAll in Code.gs)
+      const pages = {};
+      for (const name of user.access) {
+        try {
+          if (RECORD_PAGES.indexOf(name) >= 0) pages[name] = await getSheet(user, name);
+          else if (CHECK_TYPES.indexOf(name) >= 0) {
+            const first = await getChecklist(user, name);
+            const units = {};
+            units[first.unit] = first;
+            for (const u of first.units) if (!units[u]) units[u] = await getChecklist(user, name, u);
+            pages[name] = { ok: true, checklist: true, defaultUnit: first.unit, units };
+          }
+        } catch (err) { pages[name] = { ok: false, error: friendly(err) }; }
+      }
       let tasks = [];
       try { tasks = await myTasks(user); } catch (err) {}
-      return { ok: true, today: todayIso(now()), user, pages: {}, tasks, pushKey: '' };
+      return { ok: true, today: todayIso(now()), user, pages, tasks, pushKey: '' };
     }
 
     const routes = {
@@ -1059,7 +1681,7 @@
       equipment: b => withUser(async u => {
         if (!canSeeEquipment(u)) throw new Error('You do not have access to equipment');
         const all = !!b.all && canEditEquipment(u);
-        return { ok: true, equipment: await equipmentList(all), offline: {} };
+        return { ok: true, equipment: await equipmentList(all), offline: await offlineMap() };
       }),
       equipmentSave: b => withUser(u => equipmentSave(u, b.item)),
       equipmentStatus: b => withUser(u => equipmentStatus(u, b.row, b.status)),
@@ -1093,6 +1715,24 @@
       commentAdd: b => withUser(u => commentAdd(u, b)),
       voiceGet: b => withUser(u => voiceGet(u, b.url)),
       pushInbox: () => withUser(u => pushInbox(u)),
+      // phase 3: readings, daily checks, meters, downtime, limits
+      getSheet: b => withUser(u => getSheet(u, b.sheet, b.date)),
+      saveReading: b => withUser(u => saveReading(u, b.sheet, b.row, b.value, b.date)),
+      complete: b => withUser(u => completeTask(u, b.sheet, b.date)),
+      pageSave: b => withUser(u => pageSave(u, b.page)),
+      getChecklist: b => withUser(u => getChecklist(u, b.type, b.unit)),
+      submitCheck: b => withUser(u => submitCheck(u, b.type, b.unit, b.data, b.date)),
+      checklistSave: b => withUser(u => checklistSave(u, b.checklist)),
+      meterAdd: b => withUser(u => meterAdd(u, b.meter)),
+      meterList: b => withUser(u => meterList(u, b.no)),
+      causes: () => withUser(u => causesList(u)),
+      causesSave: b => withUser(u => causesSave(u, b.causes)),
+      downtimeStart: b => withUser(u => downtimeStart(u, b.downtime)),
+      downtimeEnd: b => withUser(u => downtimeEnd(u, b.downtime)),
+      downtimeList: b => withUser(u => downtimeList(u, b.no)),
+      assetCard: b => withUser(u => assetCard(u, b.no)),
+      limits: () => withUser(u => limitsList(u)),
+      limitSave: b => withUser(u => limitSave(u, b.limit)),
       /** Many queued changes from a phone in one go; each gets its own answer (as syncOps in Code.gs). */
       sync: b => withUser(async u => {
         if (!Array.isArray(b.ops)) throw new Error('No changes sent');
@@ -1100,8 +1740,13 @@
         for (const op of b.ops.slice(0, 200)) {
           let r;
           try {
-            if (op && op.action === 'taskUpdate') r = await taskUpdate(u, Object.assign({}, op, { id: op.task }));
-            else r = { ok: false, error: 'Unknown change ' + (op && op.action) };
+            switch (op && op.action) {
+              case 'saveReading': r = await saveReading(u, op.sheet, op.row, op.value, op.date); break;
+              case 'complete':    r = await completeTask(u, op.sheet, op.date); break;
+              case 'submitCheck': r = await submitCheck(u, op.type, op.unit, op.data, op.date); break;
+              case 'taskUpdate':  r = await taskUpdate(u, Object.assign({}, op, { id: op.task })); break;   // op.id is the change id
+              default:            r = { ok: false, error: 'Unknown change ' + (op && op.action) };
+            }
           } catch (err) { r = { ok: false, error: friendly(err) }; }
           r.id = op && op.id;
           results.push(r);
