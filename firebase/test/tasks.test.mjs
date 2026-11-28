@@ -141,7 +141,7 @@ await test('the person doing the job cannot change the job itself (raw writes)',
   await denied(updateDoc(doc(t2.db, 'tasks', 'T-0001'), { status: 'In progress', updatedAt: serverTimestamp(), updatedBy: 'tech2' }));
   // a legal step (Start / Done) cannot carry other changes with it
   await denied(put(t, { status: 'In progress', started: '2026-11-28 10:00', title: 'Easy job' }));
-  await denied(put(t, { status: 'In progress', started: '2026-11-28 10:00', needPhoto: false, needNote: false }));
+  await denied(put(t, { status: 'In progress', started: '2026-11-28 10:00', priority: 'Low', due: '2099-01-01' }));
   await denied(put(t, { status: 'Done', done: '2026-11-28 10:00', doneNote: 'x', approval: 'Pending', assignee: 'tech2' }));
   await put(t, { status: 'In progress', started: '2026-11-28 10:00' });
   await denied(put(t, { status: 'Open', started: '' }));                          // no going back
