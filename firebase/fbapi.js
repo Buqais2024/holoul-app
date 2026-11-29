@@ -25,6 +25,9 @@
   const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'];
   const PRIORITY_RANK = { Urgent: 0, High: 1, Normal: 2, Low: 3 };
   const CATEGORIES = ['', 'Mechanical', 'Electrical', 'Cleaning', 'Safety', 'Other'];
+  const WORK_TYPES = ['', 'Reactive', 'Preventive', 'Other'];
+  const CRITICALITY = ['', 'Low', 'Medium', 'High'];
+  const ALERT_KINDS = ['assigned', 'done', 'hold', 'request', 'requestDecision', 'mention', 'lowstock', 'po', 'poDecision', 'procedureFail', 'reminder'];
   const TASK_LINKS = ['', 'Amp Rec', 'Vibration Rec', 'Thermo Rec', 'Bobcat', 'Forklift'];
   const STATUS_RANK = { 'In progress': 0, 'Open': 1, 'Done': 2, 'Cancelled': 3 };
   const RECORD_PAGES = ['Amp Rec', 'Vibration Rec', 'Thermo Rec'];
@@ -365,7 +368,9 @@
     function equipmentOut(d) {
       const e = d.data();
       return { name: e.name, no: e.no || '', line: e.line || '', loc: e.loc || '', cat: e.cat || '', row: d.id,
-               deleted: e.status === 'Deleted', auto: e.auto || '', seq: e.seq || 0 };
+               deleted: e.status === 'Deleted', auto: e.auto || '', seq: e.seq || 0, crit: e.crit || '', type: e.type || '', maker: e.maker || '',
+               model: e.model || '', serial: e.serial || '', parent: e.parent || '', team: e.team || '', vendorIds: e.vendorIds || [], desc: e.desc || '',
+               locId: e.locId || '' };
     }
     async function equipmentList(withDeleted) {
       const all = bySeq((await getDocs(collection(db, 'equipment'))).docs.map(equipmentOut));
@@ -419,8 +424,9 @@
       }
       const oldKey = old ? equipmentKey(old.no, old.name) : '';
       const newKey = equipmentKey(no, name);
+      const more = await equipmentMore(f, r.id);
       const data = Object.assign({}, old || { status: 'Active', auto: '', seq: Date.now() },
-        { name, no, line, loc, cat }, auto === undefined ? {} : { auto }, stamp(user));
+        { name, no, line, loc, cat }, more, auto === undefined ? {} : { auto }, stamp(user));
       if (oldKey && oldKey !== newKey) await movePhotos('equipment', oldKey, newKey, user);
       const b = writeBatch(db);
       b.set(r, data);
@@ -428,6 +434,27 @@
       await b.commit();
       if (f.photo) await savePhoto(user, 'equipment', newKey, 'main', f.photo);
       return { ok: true, row: r.id, key: newKey, auto };
+    }
+    /** Asset details (MaintainX style). Only the fields sent are changed. A parent may not be the asset itself or below it. */
+    async function equipmentMore(f, id) {
+      const o = {};
+      if (f.crit != null) { if (CRITICALITY.indexOf(f.crit) < 0) throw new Error('Choose the criticality'); o.crit = f.crit; }
+      [['type', 60], ['maker', 80], ['model', 80], ['serial', 80], ['team', 40], ['locId', 40]].forEach(([k, n]) => { if (f[k] != null) o[k] = clean(f[k], n); });
+      if (f.desc != null) o.desc = String(f.desc).trim().slice(0, 1000);
+      if (f.vendorIds != null) {
+        if (!Array.isArray(f.vendorIds) || f.vendorIds.length > 10) throw new Error('At most 10 vendors');
+        o.vendorIds = [...new Set(f.vendorIds.map(v => clean(v, 20)).filter(v => /^V\d{3,}$/.test(v)))];
+      }
+      if (f.parent != null) {
+        const p = clean(f.parent, 40);
+        if (p) {
+          const all = {}; (await getDocs(collection(db, 'equipment'))).docs.forEach(d => { all[d.id] = d.data(); });
+          if (!all[p] || all[p].status === 'Deleted') throw new Error('Parent asset not found');
+          for (let x = p, i = 0; x && i < 50; x = (all[x] || {}).parent, i++) if (x === id) throw new Error('An asset cannot sit under itself');
+        }
+        o.parent = p;
+      }
+      return o;
     }
     /** The public fault form may look up one machine by its number: publicAssets/<no> holds only number, name and line. */
     function mirrorAsset(b, old, now) {
@@ -616,7 +643,8 @@
                donePhoto: t.donePhoto || '', updated: t.updated || '', equipmentNo: t.equipmentNo || '', line: t.line || '', location: t.location || '',
                category: t.category || '', needNote: !!t.needNote, needPhoto: !!t.needPhoto, approval: t.approval || '', approvalBy: t.approvalBy || '',
                hours: t.hours || '', source: t.source || '', assets: t.assets || [], needSignature: !!t.needSignature, signed: !!t.signed,
-               procedure: t.procedure || '' };
+               procedure: t.procedure || '', workType: t.workType || '', start: t.start || '', estMin: Number(t.estMin) || 0,
+               vendorIds: t.vendorIds || [], costs: t.costs || [], hold: !!t.hold, holdNote: t.holdNote || '' };
     }
     async function findTask(id, user) {
       let s;
@@ -652,7 +680,23 @@
     }
     /** Optional fields shared by create / edit (only the ones sent are touched). */
     async function applyTaskExtras(t, f, isNew) {
-      if (f.category != null) t.category = CATEGORIES.indexOf(f.category) >= 0 ? f.category : '';
+      if (f.category != null) {
+        const c = clean(f.category, 40);
+        if (CATEGORIES.indexOf(c) >= 0) t.category = c;
+        else {   // a category from the Categories page
+          let found = null;
+          try { found = (await getDocs(collection(db, 'categories'))).docs.map(d => d.data()).filter(x => x.active !== false && lc(x.name) === lc(c))[0]; } catch (err) { found = null; }
+          t.category = found ? found.name : '';
+        }
+      }
+      if (f.workType != null) t.workType = WORK_TYPES.indexOf(f.workType) >= 0 ? f.workType : '';
+      if (f.start != null) t.start = cleanDate(f.start);
+      if (f.estMin != null) { const m = Math.round(Number(f.estMin) || 0); if (m < 0 || m > 100000) throw new Error('Enter the estimated time in hours and minutes'); t.estMin = m; }
+      if (f.vendorIds != null) {
+        if (!Array.isArray(f.vendorIds) || f.vendorIds.length > 10) throw new Error('At most 10 vendors');
+        t.vendorIds = [...new Set(f.vendorIds.map(v => clean(v, 20)).filter(v => /^V\d{3,}$/.test(v)))];
+      }
+      if (f.costs != null) t.costs = cleanCosts(f.costs);
       if (f.needNote != null) t.needNote = yes(f.needNote);
       if (f.needPhoto != null) t.needPhoto = yes(f.needPhoto);
       if (f.needSignature != null && t.status !== 'Done') t.needSignature = yes(f.needSignature);
@@ -667,6 +711,12 @@
         t.procedure = pid;
       }
       if (f.needApproval != null && (isNew || (t.status !== 'Done' && t.approval !== 'Pending'))) t.approval = f.needApproval ? 'Required' : '';
+    }
+
+    function cleanCosts(list) {
+      if (!Array.isArray(list) || list.length > 20) throw new Error('At most 20 other costs');
+      return list.map(c => ({ d: clean(c && c.d, 80), a: Math.round((Number(c && c.a) || 0) * 100) / 100 }))
+        .filter(c => c.d || c.a).map(c => { if (!(c.a >= 0 && c.a <= 10000000)) throw new Error('Enter a cost of 0 or more'); if (!c.d) throw new Error('Describe each cost'); return c; });
     }
 
     async function myTasks(user) {
@@ -690,7 +740,8 @@
         link: TASK_LINKS.indexOf(f.link || '') >= 0 ? (f.link || '') : '', status: 'Open', started: '', done: '', doneNote: '', donePhoto: '',
         equipmentNo: clean(f.equipmentNo, 60), line: clean(f.line, 60), location: clean(f.location, 60), category: '', needNote: false,
         needPhoto: false, approval: '', approvalBy: '', hours: '', source: clean(f.source, 30), assets: [], needSignature: false,
-        signed: false, signedName: '', procedure: '', mentioned: [], assetNos: [], limitId: '', ...taskStamp(user)
+        signed: false, signedName: '', procedure: '', mentioned: [], assetNos: [], limitId: '', workType: '', start: '', estMin: 0,
+        vendorIds: [], costs: [], hold: false, holdNote: '', ...taskStamp(user)
       };
       await applyTaskExtras(t, f, true);
       const id = await runTransaction(db, async tx => {
@@ -730,7 +781,7 @@
         if (t.status === 'In progress') { t.status = 'Open'; t.started = ''; }
         notifyNew = who.username;
       }
-      if (f.status === 'Cancelled' && t.status !== 'Cancelled') { t.status = 'Cancelled'; notes.push('Cancelled'); }
+      if (f.status === 'Cancelled' && t.status !== 'Cancelled') { t.status = 'Cancelled'; t.hold = false; t.holdNote = ''; notes.push('Cancelled'); }
       if (f.status === 'Open' && (t.status === 'Done' || t.status === 'Cancelled')) {
         t.status = 'Open'; t.started = ''; t.done = ''; notes.push('Reopened'); notifyNew = notifyNew || t.assignee;
       }
@@ -756,6 +807,7 @@
       if (f.status === 'In progress') {
         if (t.status !== 'Open') return { ok: true, task: taskOut(t) };
         t.status = 'In progress'; t.started = at;
+        if (t.hold) { t.hold = false; t.holdNote = ''; }
         addHistory(b, t.id, 'Started', user, '');
       } else if (f.status === 'Done') {
         if (f.photo && !PHOTO_REF.test(String(f.photo))) throw new Error('The photo is not valid');
@@ -772,6 +824,7 @@
           if (t.needSignature && !f.signature) throw new Error('Get a signature before finishing this task');
           const sig = cleanSignature(f.signature), hrs = cleanHours(f.hours);
           t.status = 'Done'; if (!t.started) t.started = at; t.done = at;
+          if (t.hold) { t.hold = false; t.holdNote = ''; }
           t.doneNote = String(f.note || '').slice(0, 2000); t.donePhoto = String(f.photo || '');
           if (hrs !== '') t.hours = hrs;
           if (sig) {
@@ -789,6 +842,25 @@
       } else throw new Error('Unknown task status');
       Object.assign(t, taskStamp(user));
       b.set(ref('tasks', t.id), t);
+      await b.commit();
+      return { ok: true, task: taskOut(t) };
+    }
+
+    /** On hold (waiting for parts, a shutdown, …) and back. The person doing it or a supervisor. */
+    async function taskHold(user, f) {
+      f = f || {};
+      const t = await findTask(f.id, user);
+      if (lc(t.assignee) !== lc(user.username) && !isManager(user)) throw new Error('This task is assigned to someone else');
+      if (t.status !== 'Open' && t.status !== 'In progress') throw new Error('Only open work orders can be put on hold');
+      const on = yes(f.hold), note = clean(f.note, 300);
+      if (on && !note) throw new Error('Write why the work is on hold');
+      if (!!t.hold === on && (!on || t.holdNote === note)) return { ok: true, task: taskOut(t) };
+      t.hold = on; t.holdNote = on ? note : '';
+      Object.assign(t, taskStamp(user));
+      const b = writeBatch(db);
+      b.set(ref('tasks', t.id), t);
+      addHistory(b, t.id, on ? 'On hold' : 'Off hold', user, note);
+      if (lc(t.createdBy) !== lc(user.username)) notify(b, user, t.createdBy, { kind: 'hold', id: t.id, title: t.title, by: user.name, text: on ? note : 'Resumed' });
       await b.commit();
       return { ok: true, task: taskOut(t) };
     }
@@ -1787,7 +1859,17 @@
     }
 
     /* ---- vendors ---- */
-    const vendorOut = r => ({ id: r.id, name: r.name, phone: r.phone || '', email: r.email || '', notes: r.notes || '', active: r.active !== false });
+    const vendorOut = r => ({ id: r.id, name: r.name, phone: r.phone || '', email: r.email || '', notes: r.notes || '', active: r.active !== false,
+                              contacts: r.contacts || [], types: r.types || '' });
+    function cleanContacts(list) {
+      if (!Array.isArray(list) || list.length > 20) throw new Error('At most 20 contacts');
+      return list.map(c => ({ name: clean(c && c.name, 80), role: clean(c && c.role, 60), email: clean(c && c.email, 80), phone: clean(c && c.phone, 30) }))
+        .filter(c => c.name || c.email || c.phone).map(c => {
+          if (!c.name) throw new Error('Enter the contact name');
+          if (c.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) throw new Error('Enter a valid email address');
+          return c;
+        });
+    }
     async function vendorsList(user) {
       if (!canSeeSpares(user)) throw new Error('You do not have access to spare parts');
       const list = (await getDocs(collection(db, 'vendors'))).docs.map(d => vendorOut(d.data())).sort((a, b) => String(a.id).localeCompare(String(b.id)));
@@ -1804,7 +1886,9 @@
       if (rows.some(r => lc(r.name) === lc(name) && r.id !== f.id)) throw new Error('A vendor with this name already exists');
       const old = f.id ? rows.filter(r => r.id === f.id)[0] : null;
       if (f.id && !old) throw new Error('Vendor not found');
-      const data = { name, phone: clean(f.phone, 30), email, notes: clean(f.notes, 300), active: f.active !== false, ...stamp(user) };
+      const data = { name, phone: clean(f.phone, 30), email, notes: clean(f.notes, 300), active: f.active !== false,
+                     contacts: f.contacts != null ? cleanContacts(f.contacts) : (old && old.contacts) || [],
+                     types: f.types != null ? clean(f.types, 120) : (old && old.types) || '', ...stamp(user) };
       if (old) { const b = writeBatch(db); b.set(ref('vendors', old.id), Object.assign({ id: old.id }, data)); await b.commit(); return { ok: true, id: old.id }; }
       const id = await runTransaction(db, async tx => {
         const id = 'V' + String(await nextNo(tx, 'vendors')).padStart(3, '0');
@@ -2666,7 +2750,12 @@
         onTimePct: withDue.length ? Math.round(onTime / withDue.length * 100) : null, avgHoursToDone: avg(hoursToDone),
         hoursLogged: round2(done.reduce((a, t) => a + (Number(t.hours) || 0), 0)),
         byCategory: Object.keys(byCat).sort().map(k => ({ name: k, created: byCat[k].created, done: byCat[k].done })),
-        byPriority: PRIORITIES.map(p => ({ name: p, created: created.filter(t => (t.priority || 'Normal') === p).length, done: done.filter(t => (t.priority || 'Normal') === p).length })) };
+        byPriority: PRIORITIES.map(p => ({ name: p, created: created.filter(t => (t.priority || 'Normal') === p).length, done: done.filter(t => (t.priority || 'Normal') === p).length })),
+        byType: WORK_TYPES.map(w => ({ name: w || '—', created: created.filter(t => (t.workType || '') === w).length, done: done.filter(t => (t.workType || '') === w).length }))
+          .filter(x => x.created || x.done),
+        series: reportSeries(rg, created, done),
+        recent: all.slice().sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || ''))).slice(0, 15)
+          .map(t => ({ id: t.id, title: t.title, status: t.status, hold: !!t.hold, updated: t.updated || '', assigneeName: t.assigneeName || t.assignee || '' })) };
       const names = {}; (await allUsers()).forEach(u => { names[u.username] = u.name; });
       const who = {};
       const slot = t => { const k = lc(t.assignee); return k ? (who[k] = who[k] || { username: t.assignee, name: names[k] || t.assigneeName || t.assignee, open: 0, overdue: 0, done: 0, hours: 0, h: [] }) : null; };
@@ -2721,6 +2810,17 @@
         .filter(x => x.qty !== 0).sort((a, b) => b.cost - a.cost || b.qty - a.qty).slice(0, 10);
       const out = { ok: true, range: rg, generated: nowText(), workOrders, workload, assets, downtime, parts: { cost: round3(partsCost), top } };
       if (f && f.csv) out.csv = reportCsv(out);
+      return out;
+    }
+    /** Created vs completed over the period: one point a day (up to 31 days), else one a week. */
+    function reportSeries(rg, created, done) {
+      const step = rg.days <= 31 ? 1 : 7, out = [];
+      const end = isoNoon(rg.to).getTime();
+      for (let ms = isoNoon(rg.from).getTime(); ms <= end; ms += step * 864e5) {
+        const a = todayIso(new Date(ms)), b = todayIso(new Date(Math.min(ms + (step - 1) * 864e5, end)));
+        const inB = d => { d = String(d || '').slice(0, 10); return d >= a && d <= b; };
+        out.push({ from: a, to: b, created: created.filter(t => inB(t.created)).length, done: done.filter(t => inB(t.done)).length });
+      }
       return out;
     }
     const csvCell = v => { const x = v == null ? '' : String(v); return /[",\n\r]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
@@ -2792,7 +2892,7 @@
       if (addDays(from, 800) < to) throw new Error('Choose a period of up to about 2 years');
       const st = await settingsDoc(), labor = st.laborRate, downRate = st.downtimeRate;
       const byId = await tasksById(), rows = {};
-      const bucket = (no, name) => { const k = no || ('n:' + lc(name || '')); return rows[k] || (rows[k] = { no: no || '', name: name || (no || 'No machine'), parts: 0, labor: 0, hours: 0, downHours: 0, downCost: 0, orders: {}, unpriced: 0 }); };
+      const bucket = (no, name) => { const k = no || ('n:' + lc(name || '')); return rows[k] || (rows[k] = { no: no || '', name: name || (no || 'No machine'), parts: 0, labor: 0, hours: 0, downHours: 0, downCost: 0, other: 0, orders: {}, unpriced: 0 }); };
       const assetsOf = t => {
         const list = [], seen = {};
         [{ no: t.equipmentNo, name: t.equipment }].concat((t.assets || []).map(a => ({ no: a.no, name: a.name }))).forEach(a => {
@@ -2811,6 +2911,12 @@
         as.forEach(a => { const b = bucket(a.no, a.name); b.parts += amount / as.length; order(b, t).parts += amount / as.length; if (price == null && qty > 0) b.unpriced++; });
       });
       Object.values(byId).forEach(t => {
+        if (t.status !== 'Done' || !Array.isArray(t.costs) || !t.costs.length) return;
+        const d = String(t.done || '').slice(0, 10); if (!d || d < from || d > to) return;
+        const sum = t.costs.reduce((a, c) => a + (Number(c.a) || 0), 0), as = assetsOf(t);
+        as.forEach(a => { const b = bucket(a.no, a.name); b.other += sum / as.length; const o = order(b, t); o.other = (o.other || 0) + sum / as.length; });
+      });
+      Object.values(byId).forEach(t => {
         if (t.status !== 'Done') return;
         const h = Number(t.hours); if (!(h > 0)) return;
         const d = String(t.done || '').slice(0, 10); if (!d || d < from || d > to) return;
@@ -2826,15 +2932,184 @@
       });
       const list = Object.keys(rows).map(k => rows[k]).map(b => {
         const o = { no: b.no, name: b.name, parts: round2(b.parts), labor: round2(b.labor), hours: round2(b.hours), downHours: round2(b.downHours), downCost: round2(b.downCost),
-                    unpriced: b.unpriced, orderCount: Object.keys(b.orders).length };
-        o.total = round2(o.parts + o.labor + o.downCost);
-        if (f.no && b.no === String(f.no)) o.orders = Object.keys(b.orders).map(k => b.orders[k]).map(x => ({ id: x.id, title: x.title, date: x.date, parts: round2(x.parts), labor: round2(x.labor), hours: round2(x.hours) }))
+                    other: round2(b.other), unpriced: b.unpriced, orderCount: Object.keys(b.orders).length };
+        o.total = round2(o.parts + o.labor + o.downCost + o.other);
+        if (f.no && b.no === String(f.no)) o.orders = Object.keys(b.orders).map(k => b.orders[k]).map(x => ({ id: x.id, title: x.title, date: x.date, parts: round2(x.parts), labor: round2(x.labor), hours: round2(x.hours), other: round2(x.other || 0) }))
           .sort((x, y) => String(y.date).localeCompare(String(x.date)));
         return o;
       }).filter(o => o.total > 0 || o.hours > 0 || o.downHours > 0 || o.orderCount > 0).sort((a, b) => b.total - a.total || b.downHours - a.downHours);
       const sum = k => round2(list.reduce((a, x) => a + x[k], 0));
       return { ok: true, from, to, laborRate: labor, downtimeRate: downRate, currency: 'SAR', rows: list,
-               totals: { parts: sum('parts'), labor: sum('labor'), downCost: sum('downCost'), total: sum('total'), hours: sum('hours'), downHours: sum('downHours') } };
+               totals: { parts: sum('parts'), labor: sum('labor'), downCost: sum('downCost'), other: sum('other'), total: sum('total'), hours: sum('hours'), downHours: sum('downHours') } };
+    }
+
+    /* ================= MaintainX-style pages: locations, categories, teams, directory, messages, alerts ================= */
+
+    const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const tsMs = v => (v && v.toMillis ? v.toMillis() : (typeof v === 'number' ? v : 0));
+    async function listOf(coll) { return (await getDocs(collection(db, coll))).docs.map(d => d.data()); }
+    function needManager(user, what) { if (!isManager(user)) throw new Error('Only a supervisor can change ' + what); }
+
+    // ---- locations (a tree) ----
+    const locOut = r => ({ id: r.id, name: r.name, parent: r.parent || '', notes: r.notes || '', active: r.active !== false });
+    async function locationList() {
+      const list = (await listOf('locations')).map(locOut).sort((a, b) => a.name.localeCompare(b.name));
+      return { ok: true, locations: list };
+    }
+    async function locationSave(user, f) {
+      needManager(user, 'locations');
+      f = f || {};
+      const name = clean(f.name, 80);
+      if (!name) throw new Error('Enter the location name');
+      const all = {}; (await listOf('locations')).forEach(r => { all[r.id] = r; });
+      if (f.id && !all[f.id]) throw new Error('Location not found');
+      if (Object.values(all).some(r => r.id !== f.id && r.active !== false && lc(r.name) === lc(name) && (r.parent || '') === clean(f.parent, 30)))
+        throw new Error('A location with this name already exists here');
+      const id = f.id || newId('L'), parent = clean(f.parent, 30);
+      if (parent) {
+        if (!all[parent]) throw new Error('Parent location not found');
+        for (let x = parent, i = 0; x && i < 50; x = (all[x] || {}).parent, i++) if (x === id) throw new Error('A location cannot sit under itself');
+      }
+      const data = { id, name, parent, notes: clean(f.notes, 500), active: f.active !== false, ...stamp(user) };
+      const b = writeBatch(db); b.set(ref('locations', id), data); await b.commit();
+      return { ok: true, location: locOut(data) };
+    }
+
+    // ---- categories (for work orders) ----
+    const catOut = r => ({ id: r.id, name: r.name, color: r.color || '', icon: r.icon || '', active: r.active !== false });
+    async function categoryList() {
+      return { ok: true, categories: (await listOf('categories')).map(catOut).sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+    async function categorySave(user, f) {
+      needManager(user, 'categories');
+      f = f || {};
+      const name = clean(f.name, 40);
+      if (!name) throw new Error('Enter the category name');
+      const rows = await listOf('categories');
+      if (f.id && !rows.some(r => r.id === f.id)) throw new Error('Category not found');
+      if (rows.some(r => r.id !== f.id && lc(r.name) === lc(name))) throw new Error('A category with this name already exists');
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(f.color || '')) ? f.color : '';
+      const data = { id: f.id || newId('C'), name, color, icon: clean(f.icon, 8), active: f.active !== false, ...stamp(user) };
+      const b = writeBatch(db); b.set(ref('categories', data.id), data); await b.commit();
+      return { ok: true, category: catOut(data) };
+    }
+
+    // ---- teams (groups of people) ----
+    const teamOut = r => ({ id: r.id, name: r.name, color: r.color || '', members: r.members || [], notes: r.notes || '', active: r.active !== false });
+    async function teamList() {
+      return { ok: true, teams: (await listOf('teams')).map(teamOut).sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+    async function teamSave(user, f) {
+      needManager(user, 'teams');
+      f = f || {};
+      const name = clean(f.name, 60);
+      if (!name) throw new Error('Enter the team name');
+      const rows = await listOf('teams');
+      if (f.id && !rows.some(r => r.id === f.id)) throw new Error('Team not found');
+      if (rows.some(r => r.id !== f.id && lc(r.name) === lc(name))) throw new Error('A team with this name already exists');
+      const users = {}; (await allUsers()).forEach(u => { users[u.username] = u; });
+      const members = [...new Set([].concat(f.members || []).map(lc))];
+      if (members.length > 60) throw new Error('At most 60 people in a team');
+      members.forEach(m => { if (!users[m]) throw new Error('Unknown person: ' + m); });
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(f.color || '')) ? f.color : '';
+      const data = { id: f.id || newId('G'), name, color, members, notes: clean(f.notes, 300), active: f.active !== false, ...stamp(user) };
+      const b = writeBatch(db); b.set(ref('teams', data.id), data); await b.commit();
+      return { ok: true, team: teamOut(data) };
+    }
+
+    /** Everyone active (name, username, role): for messages and teams. */
+    async function directory() {
+      return { ok: true, people: (await allUsers()).filter(u => u.active && !u.renamedTo)
+        .map(u => ({ username: u.username, name: u.name, role: u.role })).sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+
+    // ---- messages ----
+    const chatOut = (c, me) => ({ id: c.id, kind: c.kind, name: c.name || '', members: c.members || [], by: c.by || '', last: c.last || '',
+                                  lastAt: tsMs(c.lastAt), lastBy: c.lastBy || '' });
+    async function ensureAllChat(user) {
+      const r = ref('chats', 'all');
+      const s = await getDoc(r);
+      if (s.exists()) return s.data();
+      const d = { id: 'all', kind: 'all', name: 'All Team', members: [], by: user.username, at: serverTimestamp(), last: '', lastAt: null, lastBy: '' };
+      const b = writeBatch(db); b.set(r, d); await b.commit();
+      return d;
+    }
+    async function chatList(user) {
+      const all = await ensureAllChat(user);
+      const mine = (await getDocs(query(collection(db, 'chats'), where('members', 'array-contains', user.username)))).docs.map(d => d.data());
+      const list = [all].concat(mine).map(c => chatOut(c, user)).sort((a, b) => (a.kind === 'all' ? -1 : b.kind === 'all' ? 1 : b.lastAt - a.lastAt));
+      return { ok: true, chats: list };
+    }
+    async function chatOpen(user, f) {
+      f = f || {};
+      const people = [...new Set([].concat(f.members || []).map(lc).filter(Boolean).concat([user.username]))];
+      if (people.length < 2) throw new Error('Choose who to write to');
+      if (people.length > 60) throw new Error('At most 60 people in a conversation');
+      const users = {}; (await allUsers()).forEach(u => { users[u.username] = u; });
+      people.forEach(p => { if (!users[p] || !users[p].active) throw new Error('Unknown person: ' + p); });
+      let id, d;
+      if (people.length === 2 && !clean(f.name, 60)) {
+        const m = people.slice().sort();
+        id = 'dm_' + m[0] + '__' + m[1];
+        const s = await getDoc(ref('chats', id)).catch(() => null);
+        if (s && s.exists()) return { ok: true, chat: chatOut(s.data(), user) };
+        d = { id, kind: 'dm', name: '', members: m, by: user.username, at: serverTimestamp(), last: '', lastAt: null, lastBy: '' };
+      } else {
+        id = 'g_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        d = { id, kind: 'group', name: clean(f.name, 60) || people.map(p => users[p].name.split(' ')[0]).join(', ').slice(0, 60), members: people,
+              by: user.username, at: serverTimestamp(), last: '', lastAt: null, lastBy: '' };
+      }
+      const b = writeBatch(db); b.set(ref('chats', id), d); await b.commit();
+      return { ok: true, chat: chatOut(d, user) };
+    }
+    async function chatMessages(user, f) {
+      const id = clean(f && f.id, 80) || 'all';
+      if (id === 'all') await ensureAllChat(user);
+      let snap;
+      try { snap = await getDocs(query(collection(db, 'chats', id, 'msgs'), orderBy('ms', 'desc'), limit(Math.min(200, Number(f && f.limit) || 80)))); }
+      catch (err) { throw new Error('Conversation not found'); }
+      const msgs = snap.docs.map(d => { const m = d.data(); return { id: d.id, by: m.by, name: m.name, text: m.text, ms: m.ms || tsMs(m.at) }; }).reverse();
+      return { ok: true, messages: msgs };
+    }
+    async function chatSend(user, f) {
+      f = f || {};
+      const id = clean(f.id, 80) || 'all', text = String(f.text || '').trim().slice(0, 1000);
+      if (!text) throw new Error('Write a message');
+      if (id === 'all') await ensureAllChat(user);
+      const ms = Math.max(now().getTime(), (chatSeq = Math.max(chatSeq + 1, now().getTime())));
+      const b = writeBatch(db);
+      b.set(doc(collection(db, 'chats', id, 'msgs')), { at: serverTimestamp(), ms, by: user.username, name: user.name, text });
+      b.update(ref('chats', id), { last: (user.name.split(' ')[0] + ': ' + text).slice(0, 140), lastAt: serverTimestamp(), lastBy: user.username });
+      await b.commit();
+      return { ok: true, message: { by: user.username, name: user.name, text, ms } };
+    }
+    let chatSeq = 0;
+
+    // ---- in-app alerts (the inbox) and which ones a person wants ----
+    async function prefsOf(user) {
+      const s = await getDoc(ref('prefs', user.username)).catch(() => null);
+      return s && s.exists() ? (s.data().off || []) : [];
+    }
+    async function alertPrefs(user) { return { ok: true, kinds: ALERT_KINDS, off: await prefsOf(user) }; }
+    async function alertPrefsSave(user, f) {
+      const off = [...new Set([].concat((f && f.off) || []).filter(k => ALERT_KINDS.indexOf(k) >= 0))];
+      const b = writeBatch(db); b.set(ref('prefs', user.username), { off, updated: serverTimestamp() }); await b.commit();
+      return { ok: true, off };
+    }
+    async function alerts(user) {
+      const off = await prefsOf(user);
+      const items = await getDocs(collection(db, 'inbox', user.username, 'items'));
+      const list = items.docs.map(d => Object.assign({}, d.data(), { key: d.id, at: tsMs(d.data().at) || Date.now() }))
+        .filter(m => off.indexOf(m.kind) < 0).sort((a, b) => b.at - a.at).slice(0, 50);
+      return { ok: true, alerts: list };
+    }
+    async function alertsClear(user, f) {
+      const keys = f && Array.isArray(f.keys) ? f.keys.map(k => clean(k, 40)) : null;
+      const items = await getDocs(collection(db, 'inbox', user.username, 'items'));
+      const b = writeBatch(db); let n = 0;
+      items.docs.forEach(d => { if (!keys || keys.indexOf(d.id) >= 0) { b.delete(d.ref); n++; } });
+      if (n) await b.commit();
+      return { ok: true, cleared: n };
     }
 
     /* ================= phase 6: public fault form (no account), phone pushes ================= */
@@ -3105,6 +3380,22 @@
       commentAdd: b => withUser(u => commentAdd(u, b)),
       voiceGet: b => withUser(u => voiceGet(u, b.url)),
       pushInbox: () => withUser(u => pushInbox(u)),
+      taskHold: b => withUser(u => taskHold(u, b)),
+      locations: () => withUser(() => locationList()),
+      locationSave: b => withUser(u => locationSave(u, b.location)),
+      categories: () => withUser(() => categoryList()),
+      categorySave: b => withUser(u => categorySave(u, b.category)),
+      teams: () => withUser(() => teamList()),
+      teamSave: b => withUser(u => teamSave(u, b.team)),
+      directory: () => withUser(() => directory()),
+      chats: () => withUser(u => chatList(u)),
+      chatOpen: b => withUser(u => chatOpen(u, b)),
+      chatMessages: b => withUser(u => chatMessages(u, b)),
+      chatSend: b => withUser(u => chatSend(u, b)),
+      alerts: () => withUser(u => alerts(u)),
+      alertsClear: b => withUser(u => alertsClear(u, b)),
+      alertPrefs: () => withUser(u => alertPrefs(u)),
+      alertPrefsSave: b => withUser(u => alertPrefsSave(u, b)),
       // phase 3: readings, daily checks, meters, downtime, limits
       getSheet: b => withUser(u => getSheet(u, b.sheet, b.date)),
       saveReading: b => withUser(u => saveReading(u, b.sheet, b.row, b.value, b.date)),

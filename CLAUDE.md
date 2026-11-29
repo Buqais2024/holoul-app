@@ -31,7 +31,7 @@ strings are English-only unless asked otherwise.
 3. Backend and frontend ship **together** — a frontend that calls a route the deployed backend
    lacks is a broken app.
 4. Bump the version in **both** places when shipping: `CACHE` in `sw.js` and every `?v=N`
-   query string in `index.html` and `sw.js`. Current: **v26** on this branch (v25 is live), backend **20**.
+   query string in `index.html` and `sw.js`. Current: **v27** on this branch (v26 is live), backend **20**.
 
 ## Deploy procedure (Muaz does this, after approving)
 
@@ -132,6 +132,20 @@ project is still open: only Muaz should do it. Rollback = `config.js` back to `n
   and `browser.gas.test.mjs` (config `null`: still Apps Script, via `test/server.js`). Shared plumbing in
   `helpers.mjs`. Rule mutants should each fail a suite. Never edit `firestore.rules` to make a mutant: write it to
   `mutant.rules` with a `mutant.json` config pointing at it (both git-ignored), so a killed run leaves the real rules intact.
+
+## MaintainX-style redesign (2026-11-29, v27, Firebase only, uncommitted)
+
+Muaz asked to follow MaintainX's page layout and sections, **keeping the app's own colours**. New things work only in the
+Firebase version (`FB()` in `dash.js` hides them when `config.js` is `null`; Code.gs has no routes for them).
+- Sidebar in groups WORK / OPTIMIZE / MANAGE, groups fold, the whole menu folds to icons (`localStorage`).
+- Work orders: filter chips + My Filters (per device), views Board (with On hold) / List (detail beside the list) / Table
+  (chosen columns) / Workload; fields work type, start date, estimated time, vendors, other costs; On hold with a reason
+  (`taskHold`), Copy, Export PDF. Custom categories must exist on the Categories page.
+- Assets: criticality, type, manufacturer, model, serial, parent (sub-assets), location, team, vendors, description.
+- New pages: Messages (`chats/`), Automations, Locations (tree), Categories, Vendors (contacts); Teams tab under Teams / Users;
+  notifications bell (`alerts`, `prefs/`); report chart Created vs Completed, by work type, recent activity.
+- Tests: `firebase/test/mx.test.mjs` (emulator) and `browser.mx.test.mjs` (screens).
+- **The rules must be published before this frontend reaches `main`** (the new rules still accept the old app).
 
 ## Conventions
 

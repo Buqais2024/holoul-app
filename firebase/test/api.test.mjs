@@ -238,7 +238,7 @@ await test('equipment: add needs a photo and a line, list keeps order, deleted h
   assert.strictEqual(b.key, 'Conveyor');
   let l = (await sup.call('equipment')).equipment;
   assert.deepStrictEqual(l.map(e => e.name), ['Shredder', 'Conveyor']);
-  assert.deepStrictEqual(Object.keys(l[0]).sort(), ['auto', 'cat', 'deleted', 'line', 'loc', 'name', 'no', 'row']);
+  assert.deepStrictEqual(Object.keys(l[0]).sort(), ['auto', 'cat', 'crit', 'deleted', 'desc', 'line', 'loc', 'locId', 'maker', 'model', 'name', 'no', 'parent', 'row', 'serial', 'team', 'type', 'vendorIds']);
   assert.strictEqual(l[0].loc, 'Hall A'); assert.strictEqual(l[1].no, '');
   assert((await sup.call('equipmentStatus', { row: b.row, status: 'Deleted' })).ok);
   assert.deepStrictEqual((await sup.call('equipment')).equipment.map(e => e.name), ['Shredder']);

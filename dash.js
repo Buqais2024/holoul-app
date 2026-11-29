@@ -96,6 +96,7 @@
     rpCauses: 'Lost time by cause (unplanned)', rpParts: 'Parts used', rpPart: 'Part', rpQty: 'Qty', rpCost: 'Cost', rpNoAssets: 'No downtime in this period.', rpNoPeople: 'No work orders in this period.',
     rpNoParts: 'No parts used in this period.', rpGenerated: 'Generated {t}', rpLoading: 'Building the report…', rpErr: 'Could not build the report', rpDateBad: 'Choose both dates, start before end',
     rpMailTitle: 'Email report', rpMailTo: 'Send this report to', rpMailSend: 'Send now', rpMailSent: 'Report sent to {e}', rpMailBad: 'Enter one valid email address',
+    rpCvC: 'Created vs. Completed', rpByType: 'Work orders by type', rpRecent: 'Recent activity',
     rpWeekly: 'Weekly email', rpWeeklyHint: 'Every Sunday morning these addresses get the report for the previous 7 days.', rpWeeklyAdd: 'Add address', rpWeeklyNone: 'No weekly recipients yet.',
     rpWeeklyLast: 'last sent {d}', rpOn: 'On', rpOff: 'Off', rpMin: '{n} min', rpHrMin: '{h} h {m} min', rpCat: 'Category', rpPrio: 'Priority', rpOpenN: 'Open', rpDoneN: 'Done'
   });
@@ -181,6 +182,7 @@
   .toolbar select,.toolbar input{height:40px;border-radius:11px;border:1px solid var(--line);background:var(--panel);color:var(--text);padding:0 12px;font:inherit;font-size:14px;min-width:0}
   .toolbar input{flex:1;min-width:180px}
   .board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+  .board.four{grid-template-columns:repeat(4,minmax(0,1fr))}
   .bcol{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:10px;min-height:140px}
   .bcol h5{font-size:13px;display:flex;justify-content:space-between;padding:4px 6px 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
   .tcard{display:block;width:100%;text-align:start;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px 10px 16px;margin-bottom:8px;cursor:pointer;color:var(--text);position:relative;overflow:hidden;box-shadow:var(--shadow);font:inherit}
@@ -305,7 +307,86 @@
   .gslot.main{border-style:solid}
   .gslot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;cursor:zoom-in}
   .gslot .cap{position:absolute;inset-inline-start:6px;top:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;border-radius:999px;padding:2px 8px;pointer-events:none}
-  .gslot .btn{position:absolute;bottom:6px;inset-inline-end:6px;height:30px;font-size:12px;padding:0 10px;box-shadow:none}`;
+  .gslot .btn{position:absolute;bottom:6px;inset-inline-end:6px;height:30px;font-size:12px;padding:0 10px;box-shadow:none}
+  /* ---- MaintainX-style layout (the app's own colours) ---- */
+  .dside{overflow-y:auto;position:sticky}
+  .dminib{position:absolute;top:14px;inset-inline-end:10px;z-index:2}
+  .dgrp{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+  .dgh{display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--muted);font:inherit;font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;padding:10px 12px 4px;cursor:pointer;text-align:start}
+  .dgh svg{width:13px;height:13px;stroke:var(--muted);transition:transform .15s}
+  .dgrp.shut .dgh svg{transform:rotate(-90deg)}
+  .dsh.mini{grid-template-columns:72px minmax(0,1fr)}
+  .dsh.mini .dside{padding:58px 8px 14px}
+  .dsh.mini .dminib{inset-inline-end:auto;inset-inline-start:18px}
+  .dsh.mini .dnav button span,.dsh.mini .dgh,.dsh.mini .lockup,.dsh.mini .dme .nm,.dsh.mini .dnav small{display:none}
+  .dsh.mini .dnav button{justify-content:center;padding:0;position:relative}
+  .dsh.mini .dnav .cnt{position:absolute;top:2px;inset-inline-end:2px;margin:0}
+  .dsh.mini .dme{flex-direction:column}
+  .dht{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .vsw{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:var(--panel2);border:1px solid var(--line)}
+  .vsw button{height:32px;border:0;border-radius:9px;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:700;padding:0 12px;cursor:pointer}
+  .vsw button.on{background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
+  .bellbtn{position:relative}
+  .bdot{position:absolute;top:-3px;inset-inline-end:-3px;min-width:18px;height:18px;border-radius:9px;background:var(--err);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center;padding:0 4px}
+  .fchips{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+  .fchip{height:36px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);font:inherit;font-size:13px;font-weight:600;padding:0 10px;cursor:pointer;max-width:200px}
+  .fchip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+  .fchips .grow{flex:1;min-width:160px;height:36px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);padding:0 12px;font:inherit;font-size:14px}
+  .fchips .btn{height:36px;box-shadow:none}
+  .split{display:grid;grid-template-columns:minmax(260px,380px) minmax(0,1fr);gap:16px;align-items:start}
+  .split>.slist{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;max-height:calc(100vh - 210px);overflow-y:auto;position:sticky;top:12px}
+  .split>.sdet{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;min-height:300px;min-width:0}
+  .slist .sh{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);position:sticky;top:0;background:var(--panel);z-index:1}
+  .srow{display:flex;gap:12px;align-items:center;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);background:none;color:var(--text);padding:12px 14px;cursor:pointer;font:inherit;position:relative}
+  .srow:hover{background:var(--panel2)} .srow.on{background:var(--accent-soft)} .srow.on::before{content:"";position:absolute;inset-inline-start:0;top:0;bottom:0;width:3px;background:var(--accent)}
+  .srow .ic{width:40px;height:40px;border-radius:10px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;flex:none;font-weight:700;font-size:14px}
+  .srow .ic svg{width:20px;height:20px;stroke:var(--accent)}
+  .srow .tx{flex:1;min-width:0} .srow .tx b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .srow .tx small{display:block;font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .srow .rt{font-size:11px;color:var(--muted);text-align:end;flex:none}
+  .subchip{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:var(--accent);background:var(--accent-soft);border-radius:8px;padding:2px 8px;margin-top:4px;border:0;cursor:pointer;font-family:inherit}
+  .dethd{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
+  .dethd h3{font-size:20px;margin:0}
+  .dsec{border-bottom:1px solid var(--line);padding:12px 0} .dsec:last-child{border-bottom:0}
+  .dsec h5{font-size:13px;margin-bottom:8px}
+  .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px 18px}
+  .kv div small{display:block;font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.4px}
+  .kv div b{font-size:14px;font-weight:600;word-break:break-word}
+  .banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--accent-soft);color:var(--text);border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+  .banner button{border:0;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer}
+  .holdtag{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px;background:color-mix(in srgb,var(--edit) 16%,transparent);color:var(--edit)}
+  .crit{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px;background:var(--panel2);color:var(--muted)}
+  .crit.High{background:var(--bad-bg);color:var(--bad-text)} .crit.Medium{background:color-mix(in srgb,var(--edit) 16%,transparent);color:var(--edit)} .crit.Low{background:var(--ok-bg);color:var(--ok-text)}
+  .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+  .ccard{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;cursor:pointer;text-align:start;color:var(--text);font:inherit;box-shadow:var(--shadow)}
+  .ccard .ic{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;font-size:20px;flex:none;background:var(--panel2)}
+  .swatches{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px} .swatches button{width:30px;height:30px;border-radius:50%;border:2px solid transparent;cursor:pointer}
+  .swatches button.on{border-color:var(--text)}
+  .emojis{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px} .emojis button{width:38px;height:38px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);font-size:20px;cursor:pointer}
+  .emojis button.on{border-color:var(--accent);background:var(--accent-soft)}
+  .msgs{display:flex;flex-direction:column;gap:10px;max-height:calc(100vh - 330px);min-height:240px;overflow-y:auto;padding:6px 2px}
+  .msg1{display:flex;gap:10px;align-items:flex-start} .msg1 .avatar{width:34px;height:34px;font-size:13px}
+  .msg1 .bd{min-width:0} .msg1 .bd b{font-size:13px} .msg1 .bd small{color:var(--muted);font-size:11px;margin-inline-start:6px}
+  .msg1 .bd p{white-space:pre-wrap;word-break:break-word;font-size:14px;margin-top:2px}
+  .msg1.me .bd b{color:var(--accent)}
+  .composer{display:flex;gap:8px;border-top:1px solid var(--line);padding-top:12px;margin-top:8px}
+  .composer textarea{flex:1;min-height:44px;max-height:140px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font:inherit;font-size:14px;padding:10px 12px;resize:vertical}
+  .udot{width:9px;height:9px;border-radius:50%;background:var(--accent);flex:none}
+  .wlbar{display:flex;height:10px;border-radius:6px;overflow:hidden;background:var(--panel2);border:1px solid var(--line);min-width:120px}
+  .wlbar i{display:block;height:100%} .wlbar i.a{background:var(--brand)} .wlbar i.b{background:var(--edit)} .wlbar i.c{background:var(--err)}
+  .chart{width:100%;height:auto;display:block}
+  .chart text{fill:var(--muted);font-size:10px}
+  .lgd{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:6px} .lgd i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:5px;vertical-align:middle}
+  .alrow{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)} .alrow:last-child{border-bottom:0}
+  .alrow .tx{flex:1;min-width:0} .alrow .tx small{display:block;color:var(--muted);font-size:12px}
+  .ctable{width:100%;border-collapse:collapse;font-size:13px} .ctable th,.ctable td{text-align:start;padding:7px 6px;border-bottom:1px solid var(--line)}
+  .ctable th{font-size:11px;color:var(--muted);text-transform:uppercase}
+  .colmenu{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px}
+  @media (max-width:1023px){
+    .split{grid-template-columns:1fr} .split>.slist{position:static;max-height:none}
+    .split.picked>.slist{display:none} .split:not(.picked)>.sdet{display:none}
+    .dminib{display:none}
+  }`;
   if (!$('dashStyle')) { const st = document.createElement('style'); st.id = 'dashStyle'; st.textContent = css; document.head.appendChild(st); }
 
   Object.assign(I18N.en, {
@@ -401,12 +482,33 @@
     costs: '<circle cx="12" cy="12" r="9"/><path d="M14.5 9a2.5 2.5 0 0 0-2.5-1.5c-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1 2-2.5 2a2.5 2.5 0 0 1-2.5-1.5M12 6v1.5M12 16.5V18"/>',
     procedures: '<path d="M9 11l2 2 4-4"/><rect x="4" y="3" width="16" height="18" rx="2"/>',
     purchasing: '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h11L21 7H6"/>',
+    messages: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z"/>',
+    automations: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+    locations: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+    categories: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+    vendors: '<path d="M3 9l1.5-5h15L21 9M3 9h18v11H3zM3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M9 20v-6h6v6"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+    chev: '<path d="m6 9 6 6 6-6"/>',
+    side: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
+    copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+    print: '<path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
   };
   const svg = (k, w) => `<svg viewBox="0 0 24 24" fill="none" stroke-width="${w || 2}" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
   const NEW_ON = ['overview', 'tasks', 'schedule'];
-  const SECTIONS = ['overview', 'tasks', 'schedule', 'requests', 'procedures', 'pm', 'equipment', 'spares', 'purchasing', 'reports', 'costs', 'team', 'monthly'];
-  const TITLE = { overview: 'dOverview', tasks: 'dTasks', equipment: 'dEquip', spares: 'dSpares', team: 'dTeam', monthly: 'dMonthly', pm: 'pmTitle', reports: 'rpTitle', requests: 'rqTitle', schedule: 'schTitle', procedures: 'prcTitle', purchasing: 'poTitle', costs: 'coTitle' };
+  const SECTIONS = ['overview', 'tasks', 'schedule', 'requests', 'procedures', 'pm', 'equipment', 'spares', 'purchasing', 'reports', 'costs', 'team', 'monthly',
+                    'messages', 'automations', 'locations', 'categories', 'vendors'];
+  const TITLE = { overview: 'dOverview', tasks: 'dTasks', equipment: 'dEquip', spares: 'dSpares', team: 'dTeam', monthly: 'dMonthly', pm: 'pmTitle', reports: 'rpTitle', requests: 'rqTitle', schedule: 'schTitle', procedures: 'prcTitle', purchasing: 'poTitle', costs: 'coTitle',
+                  messages: 'mxMessages', automations: 'mxAuto', locations: 'mxLocations', categories: 'mxCategories', vendors: 'mxVendors' };
+  /** The sidebar, grouped the MaintainX way. */
+  const GROUPS = [['gWork', ['overview', 'tasks', 'schedule', 'requests', 'purchasing', 'messages']],
+                  ['gOptimize', ['pm', 'reports', 'costs', 'monthly', 'automations']],
+                  ['gManage', ['equipment', 'spares', 'procedures', 'categories', 'locations', 'team', 'vendors']]];
+  /** The new pages need the Firebase version (Code.gs has no routes for them). */
+  const FB = () => !!(window.HoloulSync && window.HoloulSync.firebase);
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ } };
 
   let data = null, section = 'overview', loading = false, loadErr = false, timer = null, month = null, who = '', q = '', lineF = '';
   let pendingNew = false;
@@ -424,7 +526,8 @@
   const isMgrRole = r => /^(Supervisor|Operations Manager)$/.test(r);
   /** Sections this user may open, in menu order. */
   const visible = () => SECTIONS.filter(s => (s === 'equipment' && canEq()) || (s === 'spares' && canSp()) ||
-    (s === 'purchasing' && canSp()) || (isMgr() && (s === 'overview' || s === 'tasks' || s === 'schedule' || s === 'procedures' || s === 'requests' || s === 'pm' || s === 'reports' || s === 'costs' || s === 'team' || s === 'monthly')));
+    (s === 'purchasing' && canSp()) || (isMgr() && (s === 'overview' || s === 'tasks' || s === 'schedule' || s === 'procedures' || s === 'requests' || s === 'pm' || s === 'reports' || s === 'costs' || s === 'team' || s === 'monthly' || s === 'automations')) ||
+    (FB() && (s === 'messages' || (s === 'vendors' && canSp()) || (isMgr() && (s === 'locations' || s === 'categories')))));
 
   async function open(sec) {
     if (sec === 'newtask') pendingNew = true;
@@ -437,6 +540,7 @@
     clearInterval(timer);
     timer = setInterval(() => { if (document.visibilityState === 'visible' && !$('dash').classList.contains('hidden')) load(); }, 120000);
     if (pendingNew) { pendingNew = false; taskForm(null).catch(() => {}); }
+    mxStart();
   }
   async function load() {
     if (loading || !session || !isMgr()) return;
@@ -462,6 +566,8 @@
     if (section === 'purchasing') { puData = null; puErr = ''; }
     if (section === 'costs') { coData = null; coErr = ''; }
     if (section === 'pm') { pmCal = null; pmComp = null; if (eqSel) mtKey = ''; }
+    if (FB()) { Object.keys(mx).forEach(k => { mx[k] = null; }); msFor = ''; msPoll(); alPoll(); }
+    if (section === 'vendors') loadSpares(true);
   }
 
   function render() {
@@ -470,15 +576,20 @@
     const tasks = data ? data.tasks : [];
     const activeCount = tasks.filter(x => x.status === 'Open' || x.status === 'In progress').length;
     const vis = visible();
-    const nav = vis.map(s => `<button type="button" data-sec="${s}" class="${s === section ? 'on' : ''}">${svg(s)}<span>${esc(t(TITLE[s]))}</span>${s === 'tasks' && activeCount ? `<span class="cnt">${activeCount}</span>` : ''}${s === 'requests' && data && data.pendingRequests ? `<span class="cnt">${data.pendingRequests}</span>` : ''}${s === 'purchasing' && data && data.pendingPOs ? `<span class="cnt">${data.pendingPOs}</span>` : ''}</button>`).join('');
+    const navBtn = s => `<button type="button" data-sec="${s}" class="${s === section ? 'on' : ''}" title="${esc(t(TITLE[s]))}">${svg(s)}<span>${esc(t(TITLE[s]))}</span>${s === 'tasks' && activeCount ? `<span class="cnt">${activeCount}</span>` : ''}${s === 'requests' && data && data.pendingRequests ? `<span class="cnt">${data.pendingRequests}</span>` : ''}${s === 'purchasing' && data && data.pendingPOs ? `<span class="cnt">${data.pendingPOs}</span>` : ''}${s === 'messages' && msUnread() ? `<span class="cnt">${msUnread()}</span>` : ''}</button>`;
+    const closed = lsGet('holoul_navclosed', {});
+    const nav = GROUPS.map(([g, list]) => { const l = list.filter(s => vis.indexOf(s) >= 0); if (!l.length) return '';
+      const shut = closed[g] && l.indexOf(section) < 0;
+      return `<div class="dgrp${shut ? ' shut' : ''}"><button type="button" class="dgh" data-grp="${g}">${esc(t(g))}${svg('chev', 2.4)}</button>${shut ? '' : l.map(navBtn).join('')}</div>`; }).join('');
     const pages = ['Amp Rec', 'Vibration Rec', 'Thermo Rec'].filter(p => (u.access || []).indexOf(p) >= 0)
       .map(p => `<button type="button" data-page="${esc(p)}">${svg('page')}<span>${esc(modName(p))}</span></button>`).join('');
     const updTxt = data ? t('dUpdated', { t: fmtStamp(data.generatedAt) }) : '';
     const ini = String(u.name || u.username || '?').trim().charAt(0).toUpperCase();
-    const needData = !data && isMgr() && section !== 'equipment' && section !== 'spares' && section !== 'team' && section !== 'pm' && section !== 'reports' && section !== 'schedule' && section !== 'procedures' && section !== 'purchasing' && section !== 'costs';
+    const needData = !data && isMgr() && ['equipment', 'spares', 'team', 'pm', 'reports', 'schedule', 'procedures', 'purchasing', 'costs', 'messages', 'automations', 'locations', 'categories', 'vendors'].indexOf(section) < 0;
     $('dash').innerHTML = `
-      <div class="dsh">
+      <div class="dsh${lsGet('holoul_navmini', false) ? ' mini' : ''}">
         <aside class="dside">
+          <button type="button" class="iconbtn sm dminib" data-act="mini" aria-label="${esc(t('mxCollapse'))}" title="${esc(t('mxCollapse'))}">${svg('side')}</button>
           <div class="lockup"><svg class="mk" viewBox="0 0 34 63" aria-hidden="true"><use href="#mk" width="34" height="63"/></svg><div><b class="wm">Holoul</b><small>${esc(t('brandSub'))}</small></div></div>
           <nav class="dnav">${nav}${pages ? `<small>${esc(t('dPages'))}</small>${pages}` : ''}</nav>
           <div class="dme"><div class="avatar">${esc(String(u.name || '?').charAt(0).toUpperCase())}</div>
@@ -494,10 +605,12 @@
           </div>
           <div class="dtabs">${vis.map(s => `<button type="button" data-sec="${s}" class="${s === section ? 'on' : ''}">${esc(t(TITLE[s]))}</button>`).join('')}</div>
           <header class="dhead">
-            <div><h1>${esc(t(TITLE[section]))}</h1><small>${esc(longDate())}</small></div>
+            <div class="dht"><h1>${esc(t(TITLE[section]))}</h1>${section === 'tasks' && data ? viewSwitch() : `<small>${esc(longDate())}</small>`}</div>
             <div class="dtools">
               ${canTask() && NEW_ON.indexOf(section) >= 0 ? `<button class="btn pri" type="button" data-act="new">${svg('plus', 2.4)}<span>${esc(t('dNewTask'))}</span></button>` : ''}
+              ${headNew()}
               ${updTxt ? `<span class="hupd">${esc(updTxt)}</span>` : ''}
+              ${FB() ? `<button class="iconbtn sm bellbtn" type="button" data-act="bell" aria-label="${esc(t('mxAlerts'))}" title="${esc(t('mxAlerts'))}">${svg('bell')}${alUnread() ? `<span class="bdot">${alUnread()}</span>` : ''}</button>` : ''}
               <button class="iconbtn sm" type="button" id="dRefresh" aria-label="${esc(t('dRefresh'))}" title="${esc(t('dRefresh'))}">${svg('refresh')}</button>
               <button class="iconbtn sm avbtn" type="button" data-act="profile" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(t('profile'))}"><span>${esc(ini)}</span></button>
             </div>
@@ -509,6 +622,11 @@
     spin(loading);
     const D = $('dash');
     D.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => { section = b.dataset.sec; render(); window.scrollTo(0, 0); });
+    D.querySelectorAll('[data-grp]').forEach(b => b.onclick = () => { const c = lsGet('holoul_navclosed', {}); c[b.dataset.grp] = !c[b.dataset.grp]; lsSet('holoul_navclosed', c); render(); });
+    D.querySelectorAll('[data-act="mini"]').forEach(b => b.onclick = () => { lsSet('holoul_navmini', !lsGet('holoul_navmini', false)); render(); });
+    D.querySelectorAll('[data-act="bell"]').forEach(b => b.onclick = () => alertsModal());
+    D.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { tView = b.dataset.view; lsSet('holoul_tview', tView); render(); });
+    D.querySelectorAll('[data-hnew]').forEach(b => b.onclick = () => headNewClick(b.dataset.hnew));
     D.querySelectorAll('[data-page]').forEach(b => b.onclick = () => openRecord(b.dataset.page));
     D.querySelectorAll('[data-act="settings"]').forEach(b => b.onclick = openSettings);
     D.querySelectorAll('[data-act="profile"]').forEach(b => b.onclick = () => window.toggleProfile(b, { updated: updTxt ? updTxt.replace(/^\S+\s/, '') : '' }));
@@ -534,6 +652,7 @@
     bindProcedures();
     bindPurchasing();
     bindCosts();
+    bindMx();
     D.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => addPhoto(b.dataset.ph));
     D.querySelectorAll('[data-img]').forEach(b => b.onclick = () => window.open(b.dataset.img, '_blank', 'noopener'));
   }
@@ -551,6 +670,11 @@
     if (section === 'monthly') return monthlyView();
     if (section === 'equipment') return equipmentView();
     if (section === 'spares') return sparesView();
+    if (section === 'messages') return messagesView();
+    if (section === 'automations') return automationsView();
+    if (section === 'locations') return locationsView();
+    if (section === 'categories') return categoriesView();
+    if (section === 'vendors') return vendorsView();
     return overview();
   }
 
@@ -609,6 +733,7 @@
   }
 
   /* ---------- equipment: systems -> equipment -> details, photos, history ---------- */
+  let eqCritF = '', eqKidsF = '', eqMissF = false;
   let eqQ = '', eqLineF = '', eqLocF = '', eqSel = null, eqShown = [], eqHist = null, eqHistKey = '', eqHistErr = '', eqOpen = {};
   let eqAll = null, eqErr = '', eqLoading = false, eqShowDel = false;
   let spStock = {}, spLowKeys = [], spVendors = [], pinfo = null, pinfoKey = '';
@@ -648,6 +773,7 @@
   function eqFiltered() {
     const s = eqQ.trim().toLowerCase();
     return eqSource().filter(e => (!eqLineF || e.line === eqLineF) && (!eqLocF || e.loc === eqLocF) &&
+      (!eqCritF || (e.crit || '') === eqCritF) && (!eqKidsF || e.parent === eqKidsF) && (!eqMissF || (!e.deleted && (!e.maker || !e.model))) &&
       (!s || [e.name, e.no, e.line, e.loc, e.cat].join(' ').toLowerCase().indexOf(s) >= 0))
       .sort((a, b) => String(a.line).localeCompare(String(b.line)) || String(a.loc).localeCompare(String(b.loc)));
   }
@@ -658,7 +784,8 @@
     eqShown.forEach((e, i) => {
       const g = (e.line || '—') + (e.loc ? ' · ' + e.loc : '');
       if (g !== grp) { grp = g; rows += `<tr class="grp"><td colspan="6">${esc(g)}</td></tr>`; }
-      rows += `<tr class="clickrow ${e.deleted ? 'off' : ''}" data-eqi="${i}"><td><b>${esc(e.name)}</b>${e.deleted ? `<span class="deltag">${esc(t('dDeleted'))}</span>` : ''}${e.no && eqOffline[e.no] ? `<span class="offtag">${esc(t('dtOffTag'))}</span>` : ''}${e.cat ? `<small>${esc(e.cat)}</small>` : ''}</td>
+      const kids = FB() ? (eqAll || []).filter(k => k.parent === e.row && !k.deleted).length : 0, par = FB() && e.parent ? (eqAll || []).find(k => k.row === e.parent) : null;
+      rows += `<tr class="clickrow ${e.deleted ? 'off' : ''}" data-eqi="${i}"><td><b>${esc(e.name)}</b>${e.crit ? ` <span class="crit ${esc(e.crit)}">${esc(t('crit.' + e.crit))}</span>` : ''}${e.deleted ? `<span class="deltag">${esc(t('dDeleted'))}</span>` : ''}${e.no && eqOffline[e.no] ? `<span class="offtag">${esc(t('dtOffTag'))}</span>` : ''}${e.cat ? `<small>${esc(e.cat)}</small>` : ''}${par ? `<small>↳ ${esc(par.name)}</small>` : ''}${kids ? `<br><span class="subchip" data-eqkids="${esc(e.row)}">${esc(t('eqSubN', { n: kids }))} ›</span>` : ''}</td>
         <td>${e.no ? `<span class="eqno">${esc(e.no)}</span>` : '—'}</td><td>${esc(e.loc || '—')}</td>
         <td class="num">${e.jobs || 0}</td><td class="num">${e.open ? `<b>${e.open}</b>` : 0}</td>
         <td>${e.lastDone ? esc(shortDate(e.lastDone)) : '—'}</td></tr>`;
@@ -696,6 +823,11 @@
     const elf = $('eqLineF'); if (elf) elf.onchange = () => { eqLineF = elf.value; render(); };
     const elc = $('eqLocF'); if (elc) elc.onchange = () => { eqLocF = elc.value; render(); };
     const dl = $('eqDel'); if (dl) dl.onchange = () => { eqShowDel = dl.checked; render(); };
+    const cr = $('eqCritF'); if (cr) cr.onchange = () => { eqCritF = cr.value; render(); };
+    D.querySelectorAll('[data-eqkids]').forEach(b => b.onclick = ev => { ev.stopPropagation(); eqKidsF = b.dataset.eqkids; render(); });
+    D.querySelectorAll('[data-eqkidsx]').forEach(b => b.onclick = () => { eqKidsF = ''; render(); });
+    D.querySelectorAll('[data-eqmiss]').forEach(b => b.onclick = () => { eqMissF = b.dataset.eqmiss === '1'; render(); });
+    D.querySelectorAll('[data-eqbx]').forEach(b => b.onclick = () => { lsSet('holoul_eqbanner', Date.now()); render(); });
   }
   function equipmentView() {
     if (eqAll === null) {
@@ -707,7 +839,12 @@
     const eq = eqSource();
     const lines = [...new Set(eqAll.map(e => e.line).filter(Boolean))].sort();
     const locs = [...new Set(eqAll.map(e => e.loc).filter(Boolean))].sort();
-    return `<div class="toolbar"><select id="eqLocF"><option value="">${esc(t('eqAllLoc'))}</option>${locs.map(l => `<option value="${esc(l)}" ${l === eqLocF ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    const missing = FB() && canEq() ? eqAll.filter(e => !e.deleted && (!e.maker || !e.model)).length : 0;
+    const kidsOf = eqKidsF ? eqAll.find(e => e.row === eqKidsF) : null;
+    const banner = (eqMissF ? `<div class="banner">${svg('equipment')}<span style="flex:1">${esc(t('eqMissOnly'))}</span><button type="button" data-eqmiss="0">${esc(t('myfClear'))}</button></div>`
+        : missing && lsGet('holoul_eqbanner', 0) < Date.now() - 7 * 864e5 ? `<div class="banner">${svg('equipment')}<span style="flex:1">${esc(t('eqMiss', { n: missing }))}</span><button type="button" data-eqmiss="1">${esc(t('eqMissGo'))}</button><button type="button" data-eqbx aria-label="close">×</button></div>` : '')
+      + (kidsOf ? `<div class="banner"><span style="flex:1">${esc(t('eqSubOf', { n: kidsOf.name }))}</span><button type="button" data-eqkidsx>${esc(t('eqAll'))}</button></div>` : '');
+    return banner + `<div class="toolbar">${FB() ? `<select id="eqCritF" class="fchip ${eqCritF ? 'on' : ''}"><option value="">${esc(t('critAll'))}</option>${['High', 'Medium', 'Low'].map(c => `<option value="${c}" ${c === eqCritF ? 'selected' : ''}>${esc(t('crit.' + c))}</option>`).join('')}</select>` : ''}<select id="eqLocF"><option value="">${esc(t('eqAllLoc'))}</option>${locs.map(l => `<option value="${esc(l)}" ${l === eqLocF ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       <select id="eqLineF"><option value="">${esc(t('eqAllLine'))}</option>${lines.map(l => `<option value="${esc(l)}" ${l === eqLineF ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       <input id="eqQ" type="search" dir="auto" placeholder="${esc(t('eqSearch'))}" value="${esc(eqQ)}">
       <button type="button" class="btn" data-act="scanQr">${esc(t('scanBtn'))}</button>
@@ -768,6 +905,7 @@
     return `<div class="eqback"><button class="btn" type="button" data-eqback>${svg('back', 2.2)}<span>${esc(t('eqAll'))}</span></button></div>
       <section class="dcard eqhead"><div><h3>${esc(e.name)}</h3>${e.deleted ? `<span class="deltag">${esc(t('dDeleted'))}</span>` : ''}${e.cat ? `<small>${esc(e.cat)}</small>` : ''}</div>
         <div class="eqmeta"><span class="chip">${esc(e.line || '—')}</span><span>${esc(e.loc || '')}</span>${e.no ? `<span class="eqno">${esc(e.no)}</span>` : ''}${autoLabel(e) ? `<span class="chip">${esc(autoLabel(e))}</span>` : ''}</div>${actions}</section>
+      ${eqDetailsCard(e)}
       ${statusCard(e)}
       <section class="dcard"><h4>${esc(t('dPhotos'))}</h4>${gallery(canEq())}</section>
       ${meterCard(e)}
@@ -800,8 +938,9 @@
   }
 
   /** Form for a new equipment (main photo required) or an existing one (photo optional). */
-  function eqForm(e) {
+  async function eqForm(e) {
     const isNew = !e;
+    if (FB()) await Promise.all([mxLoad('locations'), mxLoad('teams'), canSp() ? mxLoad('vendors') : null]);
     const mgr = isMgr();   // only supervisors and operations managers see the automatic task section
     let photo = null;
     const all = eqAll || [];
@@ -814,12 +953,14 @@
         <div class="row2"><div>${fld('eqNo', 'dEqfNo', e ? e.no : '', { max: 60, ltr: true })}</div>
           <div>${fld('eqLo', 'dEqfLoc', e ? e.loc : '', { max: 40, list: 'eqLocsL' })}<datalist id="eqLocsL">${opts(uniq(x => x.loc))}</datalist></div></div>
         ${fld('eqC', 'dEqfCat', e ? e.cat : '', { max: 80, list: 'eqCatsL' })}<datalist id="eqCatsL">${opts(uniq(x => x.cat))}</datalist>
+        ${eqMoreFields(e)}
         ${photoRow('eqPh', isNew)}
         ${mgr ? autoBlock(e) : ''}
         <div class="msg" id="eqMsg"></div>
         <button class="primary" type="submit" id="eqGo">${esc(t('dSaveEq'))}</button>
       </form>`, '');
     if (mgr) bindAuto(e);
+    if ($('eqCr')) $('eqCr').querySelectorAll('button').forEach(b => b.onclick = () => { $('eqCr').dataset.v = b.dataset.c; $('eqCr').querySelectorAll('button').forEach(o => o.classList.toggle('on', o === b)); });
     $('eqPh').onclick = async () => {
       const f = await pickFile(); if (!f) return;
       try { photo = await photoFrom(f); $('eqPhName').textContent = t('dPhotoSel'); } catch (err) { $('eqMsg').textContent = t('dPhBad'); }
@@ -835,6 +976,7 @@
       }
       if (!isNew) item.row = e.row;
       if (photo) item.photo = photo;
+      if (FB()) Object.assign(item, eqMorePayload());
       $('eqGo').disabled = true; $('eqMsg').textContent = '';
       try {
         const r = await HS.api('equipmentSave', { item: item }, 90000);
@@ -846,6 +988,51 @@
         await loadEquip(true);
       } catch (err) { $('eqMsg').textContent = err.auth ? t('sessionExpired') : t('needOnline'); $('eqGo').disabled = false; }
     };
+  }
+
+  /* ---------- asset details (MaintainX style, Firebase only) ---------- */
+  Object.assign(I18N.en, {
+    eqCrit: 'Criticality', critAll: 'All criticality', 'crit.': 'None', 'crit.Low': 'Low', 'crit.Medium': 'Medium', 'crit.High': 'High',
+    eqType: 'Asset type', eqMaker: 'Manufacturer', eqModel: 'Model', eqSerial: 'Serial number', eqLocTree: 'Location', eqParent: 'Parent asset', eqNoParent: 'None',
+    eqTeam: 'Team in charge', eqNoTeam: 'None', eqDesc: 'Description', eqDetails: 'Details', eqSubs: 'Sub-assets', eqSubN: '{n} sub-assets', eqSubOf: 'Sub-assets of {n}',
+    eqMiss: 'You have {n} assets without a Manufacturer or Model', eqMissGo: 'Update assets', eqMissOnly: 'Showing assets without a Manufacturer or Model'
+  });
+  function eqMoreFields(e) {
+    if (!FB()) return '';
+    const all = eqAll || [], row = e && e.row;
+    const under = new Set(); if (row) { let grew = true; under.add(row); while (grew) { grew = false; all.forEach(x => { if (x.parent && under.has(x.parent) && !under.has(x.row)) { under.add(x.row); grew = true; } }); } }
+    const uniq = f => [...new Set(all.map(f).filter(Boolean))].sort().map(v => `<option value="${esc(v)}"></option>`).join('');
+    const crit = (e && e.crit) || '';
+    return `<div class="fgroup"><label>${esc(t('eqCrit'))}</label>
+      <div class="segctl four" id="eqCr" data-v="${esc(crit)}">${['', 'Low', 'Medium', 'High'].map(c => `<button type="button" data-c="${c}" class="${c === crit ? 'on' : ''}">${esc(t('crit.' + c))}</button>`).join('')}</div>
+      <div class="row2"><div>${fld('eqTy', 'eqType', e ? e.type : '', { max: 60, list: 'eqTyL' })}<datalist id="eqTyL">${uniq(x => x.type)}</datalist></div>
+        <div>${fld('eqMk', 'eqMaker', e ? e.maker : '', { max: 80, list: 'eqMkL' })}<datalist id="eqMkL">${uniq(x => x.maker)}</datalist></div></div>
+      <div class="row2"><div>${fld('eqMo', 'eqModel', e ? e.model : '', { max: 80 })}</div><div>${fld('eqSe', 'eqSerial', e ? e.serial : '', { max: 80, ltr: true })}</div></div>
+      ${(mx.locations || []).length ? `<label for="eqLt">${esc(t('eqLocTree'))}</label><select class="ffield" id="eqLt"><option value="">${esc(t('eqNoParent'))}</option>${mx.locations.map(l => `<option value="${esc(l.id)}" ${e && e.locId === l.id ? 'selected' : ''}>${esc(locPath(l.id))}</option>`).join('')}</select>` : ''}
+      <label for="eqPa">${esc(t('eqParent'))}</label><select class="ffield" id="eqPa"><option value="">${esc(t('eqNoParent'))}</option>${all.filter(x => !x.deleted && !under.has(x.row)).map(x => `<option value="${esc(x.row)}" ${e && e.parent === x.row ? 'selected' : ''}>${esc(x.name)}${x.no ? ' (' + esc(x.no) + ')' : ''}</option>`).join('')}</select>
+      ${(mx.teams || []).length ? `<label for="eqTm">${esc(t('eqTeam'))}</label><select class="ffield" id="eqTm"><option value="">${esc(t('eqNoTeam'))}</option>${mx.teams.map(g => `<option value="${esc(g.id)}" ${e && e.team === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>` : ''}
+      ${(mx.vendors || []).length ? `<label for="eqVn">${esc(t('fVendors'))}</label><select class="ffield" id="eqVn" multiple size="4" style="height:auto">${mx.vendors.map(v => `<option value="${esc(v.id)}" ${e && (e.vendorIds || []).indexOf(v.id) >= 0 ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>` : ''}
+      <label for="eqDs">${esc(t('eqDesc'))}</label><textarea class="ffield" id="eqDs" dir="auto" maxlength="1000">${esc(e ? e.desc : '')}</textarea></div>`;
+  }
+  function eqMorePayload() {
+    const v = id => $(id) ? $(id).value.trim() : undefined, o = { crit: $('eqCr') ? $('eqCr').dataset.v || '' : undefined, type: v('eqTy'), maker: v('eqMk'), model: v('eqMo'), serial: v('eqSe'),
+      locId: v('eqLt'), parent: v('eqPa'), team: v('eqTm'), desc: v('eqDs') };
+    if ($('eqVn')) o.vendorIds = [...$('eqVn').selectedOptions].map(x => x.value);
+    Object.keys(o).forEach(k => { if (o[k] === undefined) delete o[k]; });
+    return o;
+  }
+  function eqDetailsCard(e) {
+    if (!FB()) return '';
+    mxNeed('locations', 'teams');
+    if (canSp()) mxNeed('vendors');
+    const all = eqAll || [], par = e.parent ? all.find(x => x.row === e.parent) : null, kids = all.filter(x => x.parent === e.row && !x.deleted);
+    const kv = [[t('eqCrit'), e.crit ? `<span class="crit ${esc(e.crit)}">${esc(t('crit.' + e.crit))}</span>` : '—'], [t('eqType'), esc(e.type || '—')], [t('eqMaker'), esc(e.maker || '—')],
+      [t('eqModel'), esc(e.model || '—')], [t('eqSerial'), esc(e.serial || '—')], [t('eqLocTree'), esc(e.locId ? locPath(e.locId) : (e.loc || '—'))],
+      [t('eqTeam'), esc(e.team ? teamName(e.team) || '—' : '—')], [t('fVendors'), esc((e.vendorIds || []).map(vendorName).join(', ') || '—')],
+      [t('eqParent'), par ? `<button type="button" class="subchip" data-mxact="eqOpen" data-arg="${esc(par.row)}">${esc(par.name)}</button>` : '—']];
+    return `<section class="dcard"><h4>${esc(t('eqDetails'))}</h4><div class="kv">${kv.map(([a, b]) => `<div><small>${esc(a)}</small><b>${b}</b></div>`).join('')}</div>
+      ${e.desc ? `<div class="tdesc" dir="auto" style="margin-top:10px">${esc(e.desc)}</div>` : ''}
+      ${kids.length ? `<h4 style="margin-top:14px">${esc(t('eqSubs'))}<span>${kids.length}</span></h4>${kids.map(k => `<div class="rprow clickrow" data-mxact="eqOpen" data-arg="${esc(k.row)}"><div><b>${esc(k.name)}</b>${k.no ? ` <span class="eqno">${esc(k.no)}</span>` : ''}</div>${k.crit ? `<span class="crit ${esc(k.crit)}">${esc(t('crit.' + k.crit))}</span>` : ''}</div>`).join('')}` : ''}</section>`;
   }
 
   /* ---------- automatic reading tasks (the supervisor sets them on an equipment) ---------- */
@@ -1261,6 +1448,7 @@
     return `<div class="kpis">${kpi(t('rpCreated'), w.created)}${kpi(t('rpDone'), w.done)}${kpi(t('rpOpen'), w.open)}${kpi(t('rpOverdue'), w.overdue, w.overdue ? 'late' : '')}
         ${kpi(t('rpOnTime'), w.onTimePct == null ? '—' : w.onTimePct + '%')}${kpi(t('rpAvgDone'), w.avgHoursToDone == null ? '—' : w.avgHoursToDone + ' h')}${kpi(t('rpHours'), w.hoursLogged)}
         ${kpi(t('rpMttr'), fmtMin(d.mttrMin))}${kpi(t('rpDown'), fmtMin(d.minutes))}${kpi(t('rpPartsCost'), r.parts.cost)}</div>
+      ${reportCharts(w)}
       <section class="dcard"><h4>${esc(t('rpWorkload'))}</h4>${tbl([t('rpPerson'), t('rpOpenN'), t('rpOverdue'), t('rpDoneN'), t('rpHours'), t('rpAvgDone')], r.workload.map(p => [p.name, p.open, p.overdue, p.done, p.hours, p.avgHoursToDone == null ? '—' : p.avgHoursToDone + ' h']), t('rpNoPeople'))}</section>
       <section class="dcard"><h4>${esc(t('rpAssets'))}</h4>${tbl([t('rpAsset'), t('rpStops'), t('rpDown'), t('rpMttr'), t('rpMtbf'), t('rpAvail')], r.assets.map(a => [a.name + ' (' + a.no + ')', a.stops, fmtMin(a.minutes), fmtMin(a.mttrMin), a.mtbfHours == null ? '—' : a.mtbfHours + ' h', a.availabilityPct + '%']), t('rpNoAssets'))}
         <p class="hint">${esc(t('rpMttrHint'))}</p>
@@ -1268,6 +1456,28 @@
       <section class="dcard"><h4>${esc(t('rpWork'))}</h4>${tbl([t('rpCat'), t('rpCreated'), t('rpDone')], w.byCategory.map(c => [c.name, c.created, c.done]), t('rpNoPeople'))}
         <div style="height:10px"></div>${tbl([t('rpPrio'), t('rpCreated'), t('rpDone')], w.byPriority.map(c => [t('prio.' + c.name), c.created, c.done]), t('rpNoPeople'))}</section>
       <section class="dcard"><h4>${esc(t('rpParts'))} — ${esc(t('rpCost'))} ${esc(r.parts.cost)}</h4>${tbl([t('rpPart'), t('rpQty'), t('rpCost')], r.parts.top.map(x => [x.name + ' (' + x.no + ')', x.qty, x.cost]), t('rpNoParts'))}</section>`;
+  }
+  /** Created vs completed over time, work orders by type, and recent activity (Firebase reports carry these). */
+  function reportCharts(w) {
+    if (!w.series) return '';
+    const S = w.series, W = 640, H = 200, L = 34, R = 10, T = 12, B = 34, max = Math.max(4, ...S.map(p => Math.max(p.created, p.done)));
+    const top = Math.ceil(max / 4) * 4, x = i => L + (S.length < 2 ? (W - L - R) / 2 : i * (W - L - R) / (S.length - 1)), y = v => T + (H - T - B) * (1 - v / top);
+    const line = k => S.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[k]).toFixed(1)}`).join(' ');
+    const grid = [0, 1, 2, 3, 4].map(g => { const v = top * g / 4; return `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-opacity=".12"/><text x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${v}</text>`; }).join('');
+    const every = Math.max(1, Math.ceil(S.length / 8));
+    const labels = S.map((p, i) => i % every ? '' : `<text x="${x(i)}" y="${H - 12}" text-anchor="middle">${esc(p.from.slice(5))}</text>`).join('');
+    const dots = k => S.map((p, i) => `<circle cx="${x(i)}" cy="${y(p[k])}" r="2.5"><title>${esc(p.from)}${p.to !== p.from ? ' → ' + esc(p.to) : ''}: ${p[k]}</title></circle>`).join('');
+    const pctDone = w.created ? Math.round(w.done / w.created * 100) : null;
+    const tmax = Math.max(1, ...(w.byType || []).map(z => Math.max(z.created, z.done)));
+    return `<section class="dcard"><h4>${esc(t('rpCvC'))}<span>${esc(t('rpCreated'))} ${w.created} · ${esc(t('rpDone'))} ${w.done}${pctDone == null ? '' : ' · ' + pctDone + '%'}</span></h4>
+        <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('rpCvC'))}">${grid}${labels}
+          <path d="${line('created')}" fill="none" stroke="var(--accent)" stroke-width="2"/><g fill="var(--accent)">${dots('created')}</g>
+          <path d="${line('done')}" fill="none" stroke="var(--edit)" stroke-width="2" stroke-dasharray="5 3"/><g fill="var(--edit)">${dots('done')}</g></svg>
+        <div class="lgd"><span><i style="background:var(--accent)"></i>${esc(t('rpCreated'))}</span><span><i style="background:var(--edit)"></i>${esc(t('rpDone'))}</span></div></section>
+      <div class="dgrid" style="margin:16px 0">
+        <section class="dcard"><h4>${esc(t('rpByType'))}</h4>${(w.byType || []).map(z => `<div class="cbar"><div>${esc(z.name === '—' ? t('wtNone') : t('wt.' + z.name))}<div class="hb"><i style="width:${pct(z.created, tmax)}%"></i></div><div class="hb full"><i style="width:${pct(z.done, tmax)}%"></i></div></div><span>${z.created} / ${z.done}</span></div>`).join('') || `<div class="dempty">${esc(t('rpNoPeople'))}</div>`}
+          <p class="mini">${esc(t('rpCreated'))} / ${esc(t('rpDone'))}</p></section>
+        <section class="dcard"><h4>${esc(t('rpRecent'))}</h4>${(w.recent || []).map(z => `<div class="rprow"><div><b>${esc(z.title)}</b><small>${esc(z.id)} · ${esc(z.assigneeName)} · ${esc(fmtStamp(z.updated))}</small></div>${z.hold ? `<span class="holdtag">${esc(t('holdTag'))}</span>` : `<span class="chip ${STATUS_CLASS(z.status)}">${esc(t('status.' + z.status))}</span>`}</div>`).join('') || `<div class="dempty">—</div>`}</section></div>`;
   }
   function reportView() {
     if (!rpData && !rpLoading && !rpErr) loadReport();
@@ -1598,8 +1808,8 @@
     const rows = coData.rows.map(x => `<tr class="${x.no ? 'clickrow' : ''}" ${x.no ? `data-cod="${esc(x.no)}"` : ''}>
       <td><b>${esc(x.name)}</b>${x.no ? `<small> ${esc(x.no)}</small>` : ''}${x.unpriced ? `<div class="mini">${esc(t('coUnpriced', { n: x.unpriced }))}</div>` : ''}</td>
       <td>${esc(money(x.parts))}</td><td>${esc(money(x.labor))}<small> · ${esc(t('coHoursShort', { h: x.hours }))}</small></td>
-      <td>${esc(t('coHoursShort', { h: x.downHours }))}${x.downCost ? `<small> · ${esc(money(x.downCost))}</small>` : ''}</td><td><b>${esc(money(x.total))}</b></td></tr>`).join('');
-    return bar + `<section class="dcard"><div class="kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px">${kpi('coTotal', money(T.total))}${kpi('coParts', money(T.parts))}${kpi('coLabor', money(T.labor) + ' · ' + t('coHoursShort', { h: T.hours }))}${kpi('coDown', t('coHoursShort', { h: T.downHours }) + (T.downCost ? ' · ' + money(T.downCost) : ''))}</div>
+      <td>${esc(t('coHoursShort', { h: x.downHours }))}${x.downCost ? `<small> · ${esc(money(x.downCost))}</small>` : ''}</td><td><b>${esc(money(x.total))}</b>${x.other ? `<small> · ${esc(t('tcOther'))} ${esc(money(x.other))}</small>` : ''}</td></tr>`).join('');
+    return bar + `<section class="dcard"><div class="kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px">${kpi('coTotal', money(T.total))}${kpi('coParts', money(T.parts))}${kpi('coLabor', money(T.labor) + ' · ' + t('coHoursShort', { h: T.hours }))}${kpi('coDown', t('coHoursShort', { h: T.downHours }) + (T.downCost ? ' · ' + money(T.downCost) : ''))}${T.other ? kpi('tcOther', money(T.other)) : ''}</div>
       ${noRates ? `<p class="hint">${esc(t('coHintRates'))}</p>` : ''}</section>
       <section class="dcard">${coData.rows.length ? `<div class="tscroll"><table class="audtbl"><thead><tr><th>${esc(t('coMachine'))}</th><th>${esc(t('coParts'))}</th><th>${esc(t('coLabor'))}</th><th>${esc(t('coDown'))}</th><th>${esc(t('coTotal'))}</th></tr></thead><tbody>${rows}</tbody></table></div><p class="mini">${esc(t('coNote'))}</p>` : `<div class="dempty">${esc(t('coNone'))}</div>`}</section>`;
   }
@@ -2061,7 +2271,9 @@
           <td><span class="st ${p.active ? 'ok' : 'none'}">${esc(t(p.active ? 'dActive' : 'dInactive'))}</span></td></tr>`).join('') || `<tr><td colspan="5" class="dempty">${esc(t('noData'))}</td></tr>`}</tbody></table></div>`;
     }
     const perf = data ? performanceView() : `<div class="dempty">${esc(t('dLoading'))}</div>`;
-    return `<div class="toolbar" style="justify-content:space-between"><span class="mini">${esc(t('dEmp'))}</span>
+    const tabs = FB() ? `<div class="vsw" style="margin-bottom:14px"><button type="button" data-ttab="users" class="${teamTab !== 'teams' ? 'on' : ''}">${esc(t('mxUsers'))}</button><button type="button" data-ttab="teams" class="${teamTab === 'teams' ? 'on' : ''}">${esc(t('mxTeams'))}</button></div>` : '';
+    if (FB() && teamTab === 'teams') return tabs + teamsTab();
+    return tabs + `<div class="toolbar" style="justify-content:space-between"><span class="mini">${esc(t('dEmp'))}</span>
         <button type="button" class="btn pri" data-act="addEmp">${svg('plus', 2.4)}<span>${esc(t('dAddEmp'))}</span></button></div>
       <section class="dcard" style="margin-bottom:16px">${emp}</section>
       <section class="dcard"><h4>${esc(t('dPerf'))}</h4>${perf}</section>`;
@@ -2195,7 +2407,10 @@
     if (x.status === 'Done') meta.push(`<span>${esc(t('doneAt', { d: fmtStamp(x.done) }))}</span>`);
     else if (x.due) meta.push(`<span class="${late ? 'late' : ''}">${esc(late ? t('overdue') + ' · ' + shortDate(x.due) : dueText(x.due))}</span>`);
     if (x.link) meta.push(`<span title="${esc(modName(x.link))}">↗ ${esc(modName(x.link))}</span>`);
-    if (x.category) meta.push(`<span>${esc(t('cat')[x.category] || x.category)}</span>`);
+    if (x.category) meta.push(`<span>${esc(catLabel(x.category))}</span>`);
+    if (x.hold) meta.push(`<span class="holdtag" title="${esc(x.holdNote)}">${esc(t('holdTag'))}</span>`);
+    if (x.workType) meta.push(`<span>${esc(t('wt.' + x.workType))}</span>`);
+    if (x.estMin) meta.push(`<span>⏱ ${esc(estText(x.estMin))}</span>`);
     if (x.approval === 'Pending') meta.push(`<span class="late" data-await="1">⏳ ${esc(t('tAwait'))}</span>`);
     if (x.donePhoto) meta.push(`<span>📷</span>`);
     return `<button type="button" class="tcard ${esc(x.priority)}" data-tid="${esc(x.id)}"><b>${esc(x.title)}</b><div class="mini">${meta.join('')}</div></button>`;
@@ -2204,32 +2419,9 @@
   function filtered() {
     const s = q.trim().toLowerCase();
     return data.tasks.filter(x => x.status !== 'Cancelled' && (!who || x.assignee.toLowerCase() === who.toLowerCase()) &&
-      (!lineF || (x.line || '') === lineF) && (!catF || (x.category || '') === catF) &&
+      (!lineF || (x.line || '') === lineF) && (!catF || (x.category || '') === catF) && (!prioF || x.priority === prioF) &&
+      (!typeF || (x.workType || '') === typeF) && dueOk(x) &&
       (!s || [x.title, x.details, x.equipment, x.equipmentNo, x.line, x.location, x.assigneeName, x.id].join(' ').toLowerCase().indexOf(s) >= 0));
-  }
-  function boardHtml() {
-    const list = filtered();
-    const since = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10);
-    const cols = [['colOpen', list.filter(x => x.status === 'Open')], ['colProg', list.filter(x => x.status === 'In progress')],
-                  ['colDone', list.filter(x => x.status === 'Done' && String(x.done).slice(0, 10) >= since)]];
-    return cols.map(([k, l]) => `<div class="bcol"><h5>${esc(t(k))}<span>${l.length}</span></h5>${l.map(card).join('') || `<div class="dempty">—</div>`}</div>`).join('');
-  }
-  function tasksView() {
-    const people = data.assignable.map(p => `<option value="${esc(p.username)}" ${p.username === who ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
-    const lines = [...new Set(eqActive().map(e => e.line).concat(data.tasks.map(x => x.line)).filter(Boolean))].sort();
-    const lineOpts = lines.map(l => `<option value="${esc(l)}" ${l === lineF ? 'selected' : ''}>${esc(l)}</option>`).join('');
-    return `<div class="toolbar"><select id="dWho"><option value="">${esc(t('fAll'))}</option>${people}</select>
-      ${lines.length ? `<select id="dLine"><option value="">${esc(t('fLineAll'))}</option>${lineOpts}</select>` : ''}
-      <select id="dCat"><option value="">${esc(t('fCatAll'))}</option>${Object.keys(t('cat')).filter(Boolean).map(c => `<option value="${c}" ${c === catF ? 'selected' : ''}>${esc(t('cat')[c])}</option>`).join('')}</select>
-      <input id="dQ" type="search" dir="auto" placeholder="${esc(t('fSearch'))}" value="${esc(q)}">
-      <button class="btn" type="button" id="dRules">${esc(t('aList'))}</button>
-      <button class="btn" type="button" id="dLimits">${esc(t('lmTitle'))}</button></div>
-      <div class="board" id="dBoard">${boardHtml()}</div>`;
-  }
-  function renderBoardOnly() {
-    const b = $('dBoard'); if (!b) return;
-    b.innerHTML = boardHtml();
-    b.querySelectorAll('[data-tid]').forEach(x => x.onclick = () => taskDetail(x.dataset.tid));
   }
 
   /* ---------- performance (monthly figures per person) ---------- */
@@ -2305,7 +2497,8 @@
     info.push([t('createdBy'), esc(x.creatorName || x.createdBy) + ' · ' + esc(fmtStamp(x.created))]);
     if (x.started) info.push([t('startedLabel'), esc(fmtStamp(x.started))]);
     if (x.done) info.push([t('doneLabel'), esc(fmtStamp(x.done))]);
-    if (x.category) info.push([t('tCatLabel'), esc(t('cat')[x.category] || x.category)]);
+    if (x.category) info.push([t('tCatLabel'), esc(catLabel(x.category))]);
+    taskMxInfo(x, info);
     if (x.hours) info.push([t('tHours'), esc(x.hours) + ' h']);
     if (x.approval === 'Approved') info.push([t('tApproved'), esc(nameOf(x.approvalBy) || x.approvalBy || '✓')]);
     const people = data.assignable.map(p => `<option value="${esc(p.username)}" ${p.username.toLowerCase() === x.assignee.toLowerCase() ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
@@ -2318,14 +2511,17 @@
       <div class="msg" id="dApMsg" role="alert"></div>
       <div class="dact"><button type="button" class="primary green" id="dApprove">${esc(t('tApprove'))}</button><button type="button" class="dangerbtn" id="dSendBack">${esc(t('tSendBack'))}</button></div>`;
     else actions = `<div class="dact"><button type="button" class="ghostbtn" id="dEdit">${esc(t('aEdit'))}</button><button type="button" class="ghostbtn" id="dReopen">${esc(t('aReopen'))}</button></div>`;
-    showModal(`<div class="tmeta"><span class="chip ${STATUS_CLASS(x.status)}">${esc(t('status.' + x.status))}</span><span class="chip prio ${esc(x.priority)}">${esc(t('prio.' + x.priority))}</span></div>
+    const dHtml = `<div class="tmeta"><span class="chip ${STATUS_CLASS(x.status)}">${esc(t('status.' + x.status))}</span>${x.hold ? `<span class="holdtag">${esc(t('holdTag'))}</span>` : ''}<span class="chip prio ${esc(x.priority)}">${esc(t('prio.' + x.priority))}</span></div>
       <h2>${esc(x.title)}</h2>
       <dl class="tinfo">${info.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${b}</dd>`).join('')}</dl>
       ${x.details ? `<div class="tdesc">${esc(x.details)}</div>` : ''}
       ${x.doneNote ? `<dl class="tinfo"><dt>${esc(t('doneNoteLabel'))}</dt><dd></dd></dl><div class="tdesc">${esc(x.doneNote)}</div>` : ''}
       ${/^(https?|fbphoto):/.test(x.donePhoto || '') ? `<p style="margin-bottom:12px"><a class="btn" href="${esc(x.donePhoto)}" target="_blank" rel="noopener">${svg('photo')}<span>${esc(t('openPhoto'))}</span></a></p>` : ''}
       ${x.signed ? `<p class="mini"><b>${esc(t('sgDone'))}</b></p><div id="dSig"></div>` : ''}${x.procedure ? `<div id="dProc"><small>${esc(t('prcTitle'))}: ${esc(x.procedure)}</small></div>` : ''}
-      <div class="tact"><div class="dact"><button type="button" class="ghostbtn" id="dParts">${esc(t('woPartsBtn'))}</button><button type="button" class="ghostbtn" id="dComments">${esc(t('cmBtn'))}</button></div>${actions}</div>`, x.id);
+      ${taskMxBlock(x)}
+      <div class="tact"><div class="dact"><button type="button" class="ghostbtn" id="dParts">${esc(t('woPartsBtn'))}</button><button type="button" class="ghostbtn" id="dComments">${esc(t('cmBtn'))}</button></div>${actions}</div>`;
+    showTask(dHtml, x.id);
+    bindTaskMx(x, dHtml);
     const on = (i, fn) => { const el = $(i); if (el) el.onclick = fn; };
     on('dParts', () => taskPartsModal(x.id, () => taskDetail(x.id)));
     on('dComments', () => commentsModal(x.id, () => taskDetail(x.id)));
@@ -2375,7 +2571,8 @@
       .catch(err => { if (err.auth) { authLost = true; syncUI(); } })
       .finally(() => { peopleLoading = false; });
   }
-  async function taskForm(x) {
+  async function taskForm(x, pre) {
+    const src = x || pre || null;   // pre: a work order to copy (a new one with the same fields)
     if (isMgr() && !data) { toast(t('needOnline')); return; }
     if (!isMgr()) {
       await ensurePeople();
@@ -2383,36 +2580,45 @@
       if (perm('equipment') && eqAll === null && !eqLoading) await loadEquip(false);
     }
     let procList = [];
-    if (isMgr()) { try { const pr0 = await HS.api('procedures', {}, 15000); if (pr0 && pr0.ok) procList = pr0.procedures.filter(p => p.active || (x && x.procedure === p.id)); } catch (e) {} }
-    const pr = (x && x.priority) || 'Normal';
-    const people = assignees().map(p => `<option value="${esc(p.username)}" ${x && p.username.toLowerCase() === x.assignee.toLowerCase() ? 'selected' : ''}>${esc(p.name)} — ${esc(roleName(p.role))}</option>`).join('');
-    const links = ['', 'Amp Rec', 'Vibration Rec', 'Thermo Rec', 'Bobcat', 'Forklift'].map(l => `<option value="${esc(l)}" ${x && x.link === l ? 'selected' : ''}>${esc(l ? modName(l) : t('fNone'))}</option>`).join('');
+    if (isMgr()) { try { const pr0 = await HS.api('procedures', {}, 15000); if (pr0 && pr0.ok) procList = pr0.procedures.filter(p => p.active || (src && src.procedure === p.id)); } catch (e) {} }
+    if (FB()) { await Promise.all([mxLoad('categories'), canSp() ? mxLoad('vendors') : null]); }
+    const pr = (src && src.priority) || 'Normal';
+    let wt = (src && src.workType) || '';
+    const people = assignees().map(p => `<option value="${esc(p.username)}" ${src && p.username.toLowerCase() === src.assignee.toLowerCase() ? 'selected' : ''}>${esc(p.name)} — ${esc(roleName(p.role))}</option>`).join('');
+    const links = ['', 'Amp Rec', 'Vibration Rec', 'Thermo Rec', 'Bobcat', 'Forklift'].map(l => `<option value="${esc(l)}" ${src && src.link === l ? 'selected' : ''}>${esc(l ? modName(l) : t('fNone'))}</option>`).join('');
     showModal(`<h2>${esc(t(x ? 'fEditTitle' : 'fNewTitle'))}</h2>
       <form class="tform" id="dForm" autocomplete="off">
         <label for="fTitle">${esc(t('fTitle'))} *</label>
-        <input class="ffield" id="fTitle" dir="auto" maxlength="140" required placeholder="${esc(t('fTitlePh'))}" value="${esc(x ? x.title : '')}">
+        <input class="ffield" id="fTitle" dir="auto" maxlength="140" required placeholder="${esc(t('fTitlePh'))}" value="${esc(src ? src.title : '')}">
         <div id="fWhoW"><label for="fWho">${esc(t('fAssignee'))} *</label>
         <select class="ffield" id="fWho" required>${x ? '' : `<option value="">${esc(t('fChoose'))}</option>`}${people}</select></div>
         <label>${esc(t('fPriority'))}</label>
         <div class="segctl four" id="fPrio">${['Low', 'Normal', 'High', 'Urgent'].map(p => `<button type="button" data-p="${p}" class="${p === pr ? 'on' : ''}">${esc(t('prio.' + p))}</button>`).join('')}</div>
+        ${FB() ? `<label>${esc(t('wtLabel'))}</label>
+        <div class="segctl four" id="fType">${['', 'Reactive', 'Preventive', 'Other'].map(w => `<button type="button" data-w="${w}" class="${w === wt ? 'on' : ''}">${esc(w ? t('wt.' + w) : t('wtNone'))}</button>`).join('')}</div>` : ''}
         <label for="fEq">${esc(t('fEquip'))}</label>
-        ${equipPicker(x)}
+        ${equipPicker(src)}
         <div class="row2">
           <div><label for="fDue">${esc(t('fDue'))}</label><input class="ffield" id="fDue" type="date" value="${esc(x ? x.due : todayISO())}"></div>
           <div><label for="fLink">${esc(t('fLink'))}</label><select class="ffield" id="fLink">${links}</select></div>
         </div>
+        ${FB() ? `<div class="row2">
+          <div><label for="fStart">${esc(t('fStart'))}</label><input class="ffield" id="fStart" type="date" value="${esc(src && src.start ? src.start : '')}"></div>
+          <div><label for="fEstH">${esc(t('fEstT'))}</label><div class="reass"><input class="ffield" id="fEstH" type="number" min="0" max="999" inputmode="numeric" placeholder="${esc(t('fEstH'))}" value="${src && src.estMin ? Math.floor(src.estMin / 60) : ''}"><input class="ffield" id="fEstM" type="number" min="0" max="59" inputmode="numeric" placeholder="${esc(t('fEstM'))}" value="${src && src.estMin ? src.estMin % 60 : ''}"></div></div>
+        </div>` : ''}
         <label for="fDet">${esc(t('fDetails'))}</label>
-        <textarea class="ffield" id="fDet" dir="auto">${esc(x ? x.details : '')}</textarea>
+        <textarea class="ffield" id="fDet" dir="auto">${esc(src ? src.details : '')}</textarea>
         <label for="fCat">${esc(t('tCategory'))}</label>
-        <select class="ffield" id="fCat">${Object.keys(t('cat')).map(c => `<option value="${c}" ${x && x.category === c ? 'selected' : ''}>${esc(t('cat')[c])}</option>`).join('')}</select>
-        <label class="chkrow"><input type="checkbox" id="fNeedNote" ${x && x.needNote ? 'checked' : ''}><span>${esc(t('tNeedNote'))}</span></label>
-        <label class="chkrow"><input type="checkbox" id="fNeedPhoto" ${x && x.needPhoto ? 'checked' : ''}><span>${esc(t('tNeedPhoto'))}</span></label>
-        <label class="chkrow"><input type="checkbox" id="fNeedSig" ${x && x.needSignature ? 'checked' : ''} ${x && x.status === 'Done' ? 'disabled' : ''}><span>${esc(t('sgNeed'))}</span></label>
+        <select class="ffield" id="fCat">${allCats().map(c => `<option value="${esc(c.value)}" ${src && src.category === c.value ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select>
+        ${FB() && (mx.vendors || []).length ? `<label for="fVen">${esc(t('fVendors'))}</label><select class="ffield" id="fVen" multiple size="4" style="height:auto">${mx.vendors.filter(v => v.active || (src && (src.vendorIds || []).indexOf(v.id) >= 0)).map(v => `<option value="${esc(v.id)}" ${src && (src.vendorIds || []).indexOf(v.id) >= 0 ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select><p class="hint">${esc(t('fVendorsHint'))}</p>` : ''}
+        <label class="chkrow"><input type="checkbox" id="fNeedNote" ${src && src.needNote ? 'checked' : ''}><span>${esc(t('tNeedNote'))}</span></label>
+        <label class="chkrow"><input type="checkbox" id="fNeedPhoto" ${src && src.needPhoto ? 'checked' : ''}><span>${esc(t('tNeedPhoto'))}</span></label>
+        <label class="chkrow"><input type="checkbox" id="fNeedSig" ${src && src.needSignature ? 'checked' : ''} ${x && x.status === 'Done' ? 'disabled' : ''}><span>${esc(t('sgNeed'))}</span></label>
         <div class="fgroup"><label for="fAsQ">${esc(t('asExtra'))}</label><p class="hint">${esc(t('asExtraHint'))}</p><div id="fAsChips"></div>
           <input class="ffield" id="fAsQ" type="search" dir="auto" placeholder="${esc(t('asSearch'))}" autocomplete="off"><div id="fAsRes"></div></div>
-        <div class="fgroup"><label for="fProc">${esc(t('tProc'))}</label><select class="ffield" id="fProc" ${x && x.status === 'Done' ? 'disabled' : ''}><option value="">${esc(t('tProcNone'))}</option>${procList.map(p => `<option value="${esc(p.id)}" ${x && x.procedure === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+        <div class="fgroup"><label for="fProc">${esc(t('tProc'))}</label><select class="ffield" id="fProc" ${x && x.status === 'Done' ? 'disabled' : ''}><option value="">${esc(t('tProcNone'))}</option>${procList.map(p => `<option value="${esc(p.id)}" ${src && src.procedure === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
         <div class="hint" id="fEst"></div>
-        <label class="chkrow"><input type="checkbox" id="fNeedAp" ${x && (x.approval === 'Required' || x.approval === 'Pending' || x.approval === 'Approved') ? 'checked' : ''} ${x && x.status === 'Done' ? 'disabled' : ''}><span>${esc(t('tNeedApproval'))}</span></label>
+        <label class="chkrow"><input type="checkbox" id="fNeedAp" ${src && (src.approval === 'Required' || src.approval === 'Pending' || src.approval === 'Approved') ? 'checked' : ''} ${x && x.status === 'Done' ? 'disabled' : ''}><span>${esc(t('tNeedApproval'))}</span></label>
         ${isMgr() ? `<div class="fgroup" id="fTplBox"><label for="fTpl">${esc(t('tTemplate'))}</label>
           <select class="ffield" id="fTpl"><option value="">${esc(t('tNoTemplate'))}</option></select>
           <div class="dact"><button type="button" class="ghostbtn" id="fTplSave">${esc(t('tSaveTpl'))}</button><button type="button" class="ghostbtn" id="fTplDel" hidden>${esc(t('tDelTpl'))}</button></div></div>` : ''}
@@ -2421,8 +2627,9 @@
         <button class="primary" type="submit" id="fGo">${esc(t(x ? 'fSave' : 'fCreate'))}</button>
       </form>`, x ? x.id : '');
     let prio = pr;
-    const getEquip = wirePicker(x);
-    const getAssets = wireAssets(x ? x.assets || [] : []);
+    const getEquip = wirePicker(src);
+    const getAssets = wireAssets(src ? src.assets || [] : []);
+    if ($('fType')) $('fType').querySelectorAll('button').forEach(b => b.onclick = () => { wt = b.dataset.w; $('fType').querySelectorAll('button').forEach(o => o.classList.toggle('on', o === b)); });
     let estKey = '', estTimer = null;
     const showEst = () => {
       if (!$('fEst') || !$('fTitle') || !$('fCat')) return;   // form was closed meanwhile
@@ -2436,7 +2643,9 @@
     setTimeout(showEst, 300);
     $('fPrio').querySelectorAll('button').forEach(b => b.onclick = () => { prio = b.dataset.p; $('fPrio').querySelectorAll('button').forEach(o => o.classList.toggle('on', o === b)); });
     if (!x && isMgr()) bindTaskRepeat();
-    const extras = () => ({ category: $('fCat').value, needNote: $('fNeedNote').checked, needPhoto: $('fNeedPhoto').checked, needApproval: $('fNeedAp').checked });
+    const extras = () => Object.assign({ category: $('fCat').value, needNote: $('fNeedNote').checked, needPhoto: $('fNeedPhoto').checked, needApproval: $('fNeedAp').checked },
+      FB() ? { workType: wt, start: $('fStart').value, estMin: (Number($('fEstH').value) || 0) * 60 + (Number($('fEstM').value) || 0) } : {},
+      FB() && $('fVen') ? { vendorIds: [...$('fVen').selectedOptions].map(o => o.value) } : {});
     if (isMgr()) bindTemplates(extras, () => prio, p => { prio = p; $('fPrio').querySelectorAll('button').forEach(o => o.classList.toggle('on', o.dataset.p === p)); });
     setTimeout(() => $('fTitle').focus(), 60);
     $('dForm').onsubmit = async ev => {
@@ -3084,6 +3293,699 @@
                       : { equipment: $('fEq').value.trim(), equipmentNo: '', line: '', location: '' };
   }
 
+
+  /* ================= MaintainX-style pages: messages, locations, categories, vendors, teams, automations, alerts ================= */
+  Object.assign(I18N.en, {
+    gWork: 'Work', gOptimize: 'Optimize', gManage: 'Manage', mxCollapse: 'Collapse the menu',
+    mxMessages: 'Messages', mxAuto: 'Automations', mxLocations: 'Locations', mxCategories: 'Categories', mxVendors: 'Vendors',
+    dTeam: 'Teams / Users', poTitle: 'Purchase Orders', prcTitle: 'Procedure Library',
+    mxvBoard: 'Board', mxvList: 'List', mxvTable: 'Table', mxvWork: 'Workload',
+    mxNewLoc: 'New Location', mxNewCat: 'New Category', mxNewVendor: 'New Vendor', mxNewMsg: 'New Message', mxNewTeam: 'New Team',
+    mxLoading: 'Loading…', mxNone: 'Nothing here yet.', mxPick: 'Choose one from the list.', mxEdit: 'Edit', mxSave: 'Save', mxBack: 'Back',
+    mxName: 'Name', mxNotes: 'Description', mxParent: 'Parent', mxNoParent: 'None (top level)', mxActive: 'In use', mxSubLoc: '{n} sub-locations',
+    mxAssetsHere: 'Assets', mxSubLocs: 'Sub-locations', mxAllLocs: 'All locations', mxColor: 'Color', mxIcon: 'Icon', mxCatHint: 'Categories show on work orders and in reports.',
+    mxTypes: 'Vendor types', mxTypesPh: 'e.g. Spare parts, Electrical services', mxPhone: 'Phone', mxEmail: 'Email', mxContacts: 'Contact list', mxRole: 'Role',
+    mxNewContact: 'New contact', mxPartsBy: 'Parts', mxNewPO: 'New Purchase Order', mxRemove: 'Remove', mxNeedName: 'Enter the name',
+    mxUsers: 'Users', mxTeams: 'Teams', mxMembers: 'Members', mxMembersN: '{n} members',
+    mxAllTeam: 'All Team', mxNoMsgYet: 'No messages yet', mxWrite: 'Write a message…', mxSend: 'Send', mxWho: 'Who to write to', mxGroupName: 'Group name (optional)',
+    mxStart: 'Start conversation', mxNeedWho: 'Choose at least one person', mxPeople: '{n} people', mxMsgHint: 'Messages stay in the app. Pick a conversation or start a new one.',
+    mxAlerts: 'Notifications', mxAlertsNone: 'No new notifications.', mxReadAll: 'Mark all read', mxClear: 'Clear all', mxAlertSet: 'Notification settings',
+    mxAlertSetHint: 'Choose which notifications show in the app.',
+    'al.assigned': 'Work order assigned to you', 'al.done': 'Work order finished', 'al.hold': 'Work order on hold', 'al.request': 'New work request',
+    'al.requestDecision': 'Your request was answered', 'al.mention': 'You were mentioned', 'al.lowstock': 'Low stock', 'al.po': 'New purchase request',
+    'al.poDecision': 'Purchase request answered', 'al.procedureFail': 'Procedure found a problem', 'al.reminder': 'Reminder',
+    mxAutoRep: 'Repeating work orders', mxAutoRepSub: 'Work orders that create themselves every week, month or by running hours.',
+    mxAutoLim: 'Reading limits', mxAutoLimSub: 'A reading outside its limit opens a work order for the person you choose.',
+    mxAutoEq: 'Asset reading tasks', mxAutoEqSub: 'Set on each asset (Assets → Edit): a reading page to fill on a schedule.',
+    mxAutoDaily: 'The daily run', mxAutoDailySub: 'Runs the first time a supervisor opens the dashboard each day: creates due work orders and reminders.', mxOpen: 'Open'
+  });
+  const isFbUser = u => String(u || '').toLowerCase() === String(me() || '').toLowerCase();
+  const initials = s => String(s || '?').trim().split(/\s+/).slice(0, 2).map(w => w.charAt(0).toUpperCase()).join('') || '?';
+  const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); if (m < 1) return 'now'; if (m < 60) return m + ' min'; if (m < 1440) return Math.round(m / 60) + ' h';
+    try { return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch (e) { return ''; } };
+
+  /* ---- shared lists (Firebase only) ---- */
+  let mx = { locations: null, categories: null, teams: null, vendors: null, people: null }, mxBusy = {};
+  function mxLoad(kind, force) {
+    if (!FB()) { mx[kind] = mx[kind] || []; return Promise.resolve(mx[kind]); }
+    if (mx[kind] && !force) return Promise.resolve(mx[kind]);
+    if (mxBusy[kind]) return mxBusy[kind];
+    const action = kind === 'people' ? 'directory' : kind;
+    return (mxBusy[kind] = HS.api(action, {}, 30000).then(r => { mx[kind] = r && r.ok ? (r[kind] || []) : (mx[kind] || []); return mx[kind]; })
+      .catch(() => { mx[kind] = mx[kind] || []; return mx[kind]; }).finally(() => { mxBusy[kind] = null; }));
+  }
+  /** True when all the lists are here; otherwise starts loading them and paints again when they arrive. */
+  function mxNeed() {
+    const missing = [].slice.call(arguments).filter(k => mx[k] == null);
+    if (!missing.length) return true;
+    Promise.all(missing.map(k => mxLoad(k))).then(() => { if (!$('dash').classList.contains('hidden')) render(); });
+    return false;
+  }
+  const personName = u => { const p = (mx.people || []).find(x => x.username === u); return p ? p.name : nameOf(u); };
+  const locName = id => { const l = (mx.locations || []).find(x => x.id === id); return l ? l.name : ''; };
+  const locPath = id => { const out = []; for (let x = id, i = 0; x && i < 20; i++) { const l = (mx.locations || []).find(y => y.id === x); if (!l) break; out.unshift(l.name); x = l.parent; } return out.join(' › '); };
+  const teamName = id => { const g = (mx.teams || []).find(x => x.id === id); return g ? g.name : ''; };
+  const vendorName = id => { const v = (mx.vendors || []).find(x => x.id === id); return v ? v.name : id; };
+  /** Work order categories: the built-in ones plus the Categories page. */
+  function allCats() {
+    const out = Object.keys(t('cat')).map(c => ({ value: c, label: t('cat')[c] }));
+    (mx.categories || []).filter(c => c.active).forEach(c => { if (!out.some(o => o.value.toLowerCase() === c.name.toLowerCase())) out.push({ value: c.name, label: (c.icon ? c.icon + ' ' : '') + c.name }); });
+    return out;
+  }
+  const catLabel = c => { const f = allCats().find(o => o.value === c); return f ? f.label : c; };
+
+  /* ---- page header: view switch and "New …" ---- */
+  let tView = lsGet('holoul_tview', 'board');
+  function viewSwitch() {
+    return `<div class="vsw">${[['board', 'mxvBoard'], ['list', 'mxvList'], ['table', 'mxvTable'], ['workload', 'mxvWork']].map(([k, l]) =>
+      `<button type="button" data-view="${k}" class="${tView === k ? 'on' : ''}">${esc(t(l))}</button>`).join('')}</div>`;
+  }
+  const HEAD_NEW = { locations: 'mxNewLoc', categories: 'mxNewCat', vendors: 'mxNewVendor', messages: 'mxNewMsg' };
+  function headNew() {
+    const k = HEAD_NEW[section];
+    if (!k || !FB()) return '';
+    if ((section === 'locations' || section === 'categories') && !isMgr()) return '';
+    if (section === 'vendors' && !canSp()) return '';
+    return `<button class="btn pri" type="button" data-hnew="${section}">${svg('plus', 2.4)}<span>${esc(t(k))}</span></button>`;
+  }
+  function headNewClick(s) {
+    if (s === 'locations') locForm(null);
+    else if (s === 'categories') catForm(null);
+    else if (s === 'vendors') mxVendorForm(null);
+    else if (s === 'messages') newChatForm();
+  }
+  function bindMx() {
+    const D = $('dash');
+    D.querySelectorAll('[data-chat]').forEach(b => b.onclick = () => { msSel = b.dataset.chat; render(); });
+    D.querySelectorAll('[data-loc]').forEach(b => b.onclick = () => { locSel = b.dataset.loc; render(); });
+    D.querySelectorAll('[data-locin]').forEach(b => b.onclick = ev => { ev.stopPropagation(); locIn = b.dataset.locin; locSel = ''; render(); });
+    D.querySelectorAll('[data-locup]').forEach(b => b.onclick = () => { locIn = b.dataset.locup; locSel = ''; render(); });
+    D.querySelectorAll('[data-cate]').forEach(b => b.onclick = () => catForm((mx.categories || []).find(c => c.id === b.dataset.cate)));
+    D.querySelectorAll('[data-ven]').forEach(b => b.onclick = () => { venSel = b.dataset.ven; render(); });
+    D.querySelectorAll('[data-sback]').forEach(b => b.onclick = () => { if (section === 'messages') msSel = ''; if (section === 'locations') locSel = ''; if (section === 'vendors') venSel = ''; render(); });
+    D.querySelectorAll('[data-mxact]').forEach(b => b.onclick = () => mxAct(b.dataset.mxact, b.dataset.arg));
+    D.querySelectorAll('[data-ttab]').forEach(b => b.onclick = () => { teamTab = b.dataset.ttab; render(); });
+    D.querySelectorAll('[data-grpe]').forEach(b => b.onclick = () => teamGroupForm((mx.teams || []).find(g => g.id === b.dataset.grpe)));
+    const vq = $('venQ'); if (vq) vq.oninput = () => { venQ = vq.value; const l = $('venList'); if (l) { l.innerHTML = venRows(); l.querySelectorAll('[data-ven]').forEach(b => b.onclick = () => { venSel = b.dataset.ven; render(); }); } };
+    const comp = $('msText');
+    if (comp) {
+      comp.oninput = () => { msDraft[msSel] = comp.value; };
+      comp.onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); msSendNow(); } };
+      const sb = $('msSend'); if (sb) sb.onclick = msSendNow;
+      const box = $('msBox'); if (box) box.scrollTop = box.scrollHeight;
+    }
+    bindTasksMx();
+  }
+  function mxAct(a, arg) {
+    if (a === 'locEdit') return locForm((mx.locations || []).find(l => l.id === arg));
+    if (a === 'locSub') return locForm(null, arg);
+    if (a === 'venEdit') return mxVendorForm((mx.vendors || []).find(v => v.id === arg));
+    if (a === 'venContact') return contactForm((mx.vendors || []).find(v => v.id === arg));
+    if (a === 'venPO') return poForm();
+    if (a === 'newTeam') return teamGroupForm(null);
+    if (a === 'repeats') return openRepeats();
+    if (a === 'limits') return openLimits();
+    if (a === 'assets') { section = 'equipment'; return render(); }
+    if (a === 'alertSet') return alertPrefsForm();
+    if (a === 'eqOpen') { const e = (eqAll || []).find(x => x.row === arg); if (e) { section = 'equipment'; eqSel = e; eqHistKey = ''; eqOpen = {}; render(); window.scrollTo(0, 0); } }
+  }
+  async function mxSave(action, body, kind, okMsg) {
+    try {
+      const r = await HS.api(action, body, 30000);
+      if (!r || !r.ok) return trErr(r && r.error) || t('needOnline');
+      hideModal(); toast(okMsg || t('saved'));
+      if (kind) await mxLoad(kind, true);
+      render();
+      return '';
+    } catch (e) { return e.auth ? t('sessionExpired') : t('needOnline'); }
+  }
+  const splitWrap = (picked, list, det) => `<div class="split${picked ? ' picked' : ''}"><div class="slist">${list}</div><div class="sdet">${picked ? `<button type="button" class="btn" data-sback style="margin-bottom:12px">${svg('back', 2.2)}<span>${esc(t('mxBack'))}</span></button>` : ''}${det}</div></div>`;
+  const loadingBox = () => `<div class="dempty">${esc(t('mxLoading'))}</div>`;
+
+  /* ---- automations ---- */
+  function automationsView() {
+    const card = (act, ti, sub, ic) => `<button type="button" class="ccard" data-mxact="${act}"><div class="ic">${svg(ic)}</div><div><b>${esc(t(ti))}</b><div class="mini">${esc(t(sub))}</div></div></button>`;
+    return `<div class="cgrid">${card('repeats', 'mxAutoRep', 'mxAutoRepSub', 'automations')}${card('limits', 'mxAutoLim', 'mxAutoLimSub', 'reports')}
+      ${canEq() ? card('assets', 'mxAutoEq', 'mxAutoEqSub', 'equipment') : ''}
+      <div class="ccard" style="cursor:default"><div class="ic">${svg('refresh')}</div><div><b>${esc(t('mxAutoDaily'))}</b><div class="mini">${esc(t('mxAutoDailySub'))}</div></div></div></div>`;
+  }
+
+  /* ---- locations (a tree) ---- */
+  let locSel = '', locIn = '';
+  function locationsView() {
+    if (!mxNeed('locations')) return loadingBox();
+    if (canEq() && eqAll === null && !eqLoading) loadEquip(false);
+    const all = mx.locations, kids = id => all.filter(l => (l.parent || '') === id);
+    const here = kids(locIn), up = locIn ? (all.find(l => l.id === locIn) || {}) : null;
+    const rows = here.map(l => { const n = kids(l.id).length;
+      return `<button type="button" class="srow ${l.id === locSel ? 'on' : ''}" data-loc="${esc(l.id)}"><div class="ic">${svg('locations')}</div><div class="tx"><b>${esc(l.name)}</b>
+        ${n ? `<span class="subchip" data-locin="${esc(l.id)}">${esc(t('mxSubLoc', { n }))} ›</span>` : ''}</div></button>`; }).join('');
+    const head = `<div class="sh">${up ? `<button type="button" class="btn" data-locup="${esc(up.parent || '')}" style="height:30px">${svg('back', 2.2)}<span>${esc(up.name || '')}</span></button>` : `<span>${esc(t('mxAllLocs'))}</span>`}<span>${here.length}</span></div>`;
+    const l = all.find(x => x.id === locSel);
+    let det = `<div class="dempty">${esc(all.length ? t('mxPick') : t('mxNone'))}</div>`;
+    if (l) {
+      const subs = kids(l.id), assets = (eqAll || []).filter(e => !e.deleted && e.locId === l.id);
+      det = `<div class="dethd"><div><h3>${esc(l.name)}</h3>${l.parent ? `<small class="mini">${esc(locPath(l.parent))}</small>` : ''}</div>
+          ${isMgr() ? `<div class="dtools"><button type="button" class="btn" data-mxact="locSub" data-arg="${esc(l.id)}">${svg('plus', 2.4)}<span>${esc(t('mxSubLocs'))}</span></button><button type="button" class="btn" data-mxact="locEdit" data-arg="${esc(l.id)}">${esc(t('mxEdit'))}</button></div>` : ''}</div>
+        ${l.notes ? `<div class="dsec"><h5>${esc(t('mxNotes'))}</h5><div class="tdesc">${esc(l.notes)}</div></div>` : ''}
+        <div class="dsec"><h5>${esc(t('mxSubLocs'))} (${subs.length})</h5>${subs.map(x => `<button type="button" class="subchip" data-loc="${esc(x.id)}">${esc(x.name)}</button> `).join('') || '<span class="mini">—</span>'}</div>
+        <div class="dsec"><h5>${esc(t('mxAssetsHere'))} (${assets.length})</h5>${assets.map(e => `<div class="rprow clickrow" data-mxact="eqOpen" data-arg="${esc(e.row)}"><div><b>${esc(e.name)}</b>${e.no ? ` <span class="eqno">${esc(e.no)}</span>` : ''}</div></div>`).join('') || '<span class="mini">—</span>'}</div>`;
+    }
+    return splitWrap(!!l, head + (rows || `<div class="dempty">${esc(t('mxNone'))}</div>`), det);
+  }
+  function locForm(l, parent) {
+    const all = (mx.locations || []).filter(x => !l || x.id !== l.id);
+    const par = l ? l.parent : (parent || locIn || '');
+    showModal(`<h2>${esc(t(l ? 'mxEdit' : 'mxNewLoc'))}</h2><form class="tform" id="lcF" autocomplete="off">
+      ${fld('lcN', 'mxName', l ? l.name : '', { max: 80 })}
+      <label for="lcP">${esc(t('mxParent'))}</label><select class="ffield" id="lcP"><option value="">${esc(t('mxNoParent'))}</option>${all.map(x => `<option value="${esc(x.id)}" ${x.id === par ? 'selected' : ''}>${esc(locPath(x.id))}</option>`).join('')}</select>
+      <label for="lcD">${esc(t('mxNotes'))}</label><textarea class="ffield" id="lcD" dir="auto" maxlength="500">${esc(l ? l.notes : '')}</textarea>
+      <div class="msg" id="lcMsg"></div><button class="primary" type="submit" id="lcGo">${esc(t('mxSave'))}</button></form>`, '');
+    $('lcF').onsubmit = async ev => {
+      ev.preventDefault();
+      const name = $('lcN').value.trim(); if (!name) { $('lcMsg').textContent = t('mxNeedName'); return; }
+      $('lcGo').disabled = true;
+      const err = await mxSave('locationSave', { location: { id: l ? l.id : '', name, parent: $('lcP').value, notes: $('lcD').value.trim() } }, 'locations');
+      if (err) { $('lcMsg').textContent = err; $('lcGo').disabled = false; }
+    };
+  }
+
+  /* ---- categories ---- */
+  const SWATCH = ['#2D7F67', '#2563EB', '#D97706', '#DC2626', '#7C3AED', '#0891B2', '#DB2777', '#4B5563'];
+  const EMOJI = ['🔧', '⚡', '🛢', '🧹', '🦺', '🔥', '💧', '🌡', '⚙', '🔩', '📦', '🚜', '🧪', '🛠', '📋', '❄'];
+  function categoriesView() {
+    if (!mxNeed('categories')) return loadingBox();
+    const built = Object.keys(t('cat')).filter(Boolean).map(c => `<div class="ccard" style="cursor:default"><div class="ic">${svg('categories')}</div><div><b>${esc(t('cat')[c])}</b><div class="mini">Built in</div></div></div>`).join('');
+    const own = mx.categories.map(c => `<button type="button" class="ccard" data-cate="${esc(c.id)}"><div class="ic" style="${c.color ? `background:${esc(c.color)}22;color:${esc(c.color)}` : ''}">${c.icon ? esc(c.icon) : svg('categories')}</div><div><b>${esc(c.name)}</b>${c.active ? '' : `<div class="mini">${esc(t('dInactive'))}</div>`}</div></button>`).join('');
+    return `<p class="fnote">${esc(t('mxCatHint'))}</p><div class="cgrid">${own}${built}</div>`;
+  }
+  function catForm(c) {
+    let color = c ? c.color : '', icon = c ? c.icon : '';
+    showModal(`<h2>${esc(t(c ? 'mxEdit' : 'mxNewCat'))}</h2><form class="tform" id="ctF" autocomplete="off">
+      ${fld('ctN', 'mxName', c ? c.name : '', { max: 40 })}
+      <label>${esc(t('mxIcon'))}</label><div class="emojis" id="ctI">${EMOJI.map(e => `<button type="button" data-e="${e}" class="${e === icon ? 'on' : ''}">${e}</button>`).join('')}</div>
+      <label>${esc(t('mxColor'))}</label><div class="swatches" id="ctC">${SWATCH.map(x => `<button type="button" data-c="${x}" class="${x === color ? 'on' : ''}" style="background:${x}" aria-label="${x}"></button>`).join('')}</div>
+      ${c ? `<label class="chkrow"><input type="checkbox" id="ctA" ${c.active ? 'checked' : ''}><span>${esc(t('mxActive'))}</span></label>` : ''}
+      <div class="msg" id="ctMsg"></div><button class="primary" type="submit" id="ctGo">${esc(t('mxSave'))}</button></form>`, '');
+    $('ctI').querySelectorAll('button').forEach(b => b.onclick = () => { icon = icon === b.dataset.e ? '' : b.dataset.e; $('ctI').querySelectorAll('button').forEach(o => o.classList.toggle('on', o.dataset.e === icon)); });
+    $('ctC').querySelectorAll('button').forEach(b => b.onclick = () => { color = color === b.dataset.c ? '' : b.dataset.c; $('ctC').querySelectorAll('button').forEach(o => o.classList.toggle('on', o.dataset.c === color)); });
+    $('ctF').onsubmit = async ev => {
+      ev.preventDefault();
+      const name = $('ctN').value.trim(); if (!name) { $('ctMsg').textContent = t('mxNeedName'); return; }
+      $('ctGo').disabled = true;
+      const err = await mxSave('categorySave', { category: { id: c ? c.id : '', name, color, icon, active: c ? $('ctA').checked : true } }, 'categories');
+      if (err) { $('ctMsg').textContent = err; $('ctGo').disabled = false; }
+    };
+  }
+
+  /* ---- vendors ---- */
+  let venSel = '', venQ = '';
+  function venRows() {
+    const s = venQ.trim().toLowerCase();
+    return (mx.vendors || []).filter(v => !s || [v.name, v.types, v.phone, v.email].join(' ').toLowerCase().indexOf(s) >= 0).map(v => `<button type="button" class="srow ${v.id === venSel ? 'on' : ''}" data-ven="${esc(v.id)}">
+      <div class="ic">${esc(initials(v.name))}</div><div class="tx"><b>${esc(v.name)}</b><small>${esc(v.types || v.phone || v.email || '')}</small></div>
+      <div class="rt">${v.contacts.length ? esc(v.contacts.length + (v.contacts.length === 1 ? ' contact' : ' contacts')) : ''}</div></button>`).join('') || `<div class="dempty">${esc(t('mxNone'))}</div>`;
+  }
+  function vendorsView() {
+    if (!mxNeed('vendors')) return loadingBox();
+    if (spData === null && !spLoading && !spErr) loadSpares(false);
+    const v = mx.vendors.find(x => x.id === venSel);
+    let det = `<div class="dempty">${esc(mx.vendors.length ? t('mxPick') : t('mxNone'))}</div>`;
+    if (v) {
+      const parts = spData ? [].concat(spData.electrical || [], spData.mechanical || []).filter(p => (spStock[pkey(p)] || {}).vendorId === v.id) : [];
+      det = `<div class="dethd"><div><h3>${esc(v.name)}</h3>${v.types ? `<small class="mini">${esc(v.types)}</small>` : ''}${v.active ? '' : ` <span class="deltag">${esc(t('dInactive'))}</span>`}</div>
+          <div class="dtools">${canSp() ? `<button type="button" class="btn pri" data-mxact="venPO" data-arg="${esc(v.id)}">${svg('plus', 2.4)}<span>${esc(t('mxNewPO'))}</span></button><button type="button" class="btn" data-mxact="venEdit" data-arg="${esc(v.id)}">${esc(t('mxEdit'))}</button>` : ''}</div></div>
+        ${v.notes ? `<div class="dsec"><h5>${esc(t('mxNotes'))}</h5><div class="tdesc" dir="auto">${esc(v.notes)}</div></div>` : ''}
+        <div class="dsec kv">${v.phone ? `<div><small>${esc(t('mxPhone'))}</small><b><a href="tel:${esc(v.phone)}">${esc(v.phone)}</a></b></div>` : ''}${v.email ? `<div><small>${esc(t('mxEmail'))}</small><b><a href="mailto:${esc(v.email)}">${esc(v.email)}</a></b></div>` : ''}</div>
+        <div class="dsec"><h5>${esc(t('mxContacts'))}</h5>${v.contacts.length ? `<div class="tscroll"><table class="ctable"><thead><tr><th>${esc(t('mxName'))}</th><th>${esc(t('mxRole'))}</th><th>${esc(t('mxEmail'))}</th><th>${esc(t('mxPhone'))}</th></tr></thead><tbody>
+          ${v.contacts.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.role || '—')}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '—'}</td><td>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<span class="mini">—</span>'}
+          ${canSp() ? `<p style="margin-top:8px"><button type="button" class="btn" data-mxact="venContact" data-arg="${esc(v.id)}">${svg('plus', 2.4)}<span>${esc(t('mxNewContact'))}</span></button></p>` : ''}</div>
+        <div class="dsec"><h5>${esc(t('mxPartsBy'))} (${parts.length})</h5>${parts.map(p => `<div class="rprow"><div><b>${esc(p.desc || p.name || p.no)}</b><small>${esc(p.no)}</small></div></div>`).join('') || '<span class="mini">—</span>'}</div>`;
+    }
+    const list = `<div class="sh"><input id="venQ" type="search" dir="auto" placeholder="${esc(t('fSearch').replace(/work orders/i, 'vendors'))}" value="${esc(venQ)}" style="flex:1;height:32px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:0 10px;font:inherit"></div><div id="venList">${venRows()}</div>`;
+    return splitWrap(!!v, list, det);
+  }
+  function mxVendorForm(v) {
+    showModal(`<h2>${esc(t(v ? 'mxEdit' : 'mxNewVendor'))}</h2><form class="tform" id="vnF" autocomplete="off">
+      ${fld('vnN', 'mxName', v ? v.name : '', { max: 80 })}
+      <label for="vnT">${esc(t('mxTypes'))}</label><input class="ffield" id="vnT" dir="auto" maxlength="120" placeholder="${esc(t('mxTypesPh'))}" value="${esc(v ? v.types : '')}">
+      <div class="row2"><div><label for="vnP">${esc(t('mxPhone'))}</label><input class="ffield" id="vnP" dir="ltr" maxlength="30" value="${esc(v ? v.phone : '')}"></div>
+        <div><label for="vnE">${esc(t('mxEmail'))}</label><input class="ffield" id="vnE" type="email" dir="ltr" maxlength="80" value="${esc(v ? v.email : '')}"></div></div>
+      <label for="vnD">${esc(t('mxNotes'))}</label><textarea class="ffield" id="vnD" dir="auto" maxlength="300">${esc(v ? v.notes : '')}</textarea>
+      ${v ? `<label class="chkrow"><input type="checkbox" id="vnA" ${v.active ? 'checked' : ''}><span>${esc(t('mxActive'))}</span></label>` : ''}
+      <div class="msg" id="vnMsg"></div><button class="primary" type="submit" id="vnGo">${esc(t('mxSave'))}</button></form>`, '');
+    $('vnF').onsubmit = async ev => {
+      ev.preventDefault();
+      const name = $('vnN').value.trim(); if (!name) { $('vnMsg').textContent = t('mxNeedName'); return; }
+      $('vnGo').disabled = true;
+      const err = await mxSave('vendorSave', { vendor: { id: v ? v.id : '', name, types: $('vnT').value.trim(), phone: $('vnP').value.trim(), email: $('vnE').value.trim(), notes: $('vnD').value.trim(), active: v ? $('vnA').checked : true } }, 'vendors');
+      if (err) { $('vnMsg').textContent = err; $('vnGo').disabled = false; } else spVendors = mx.vendors.slice();
+    };
+  }
+  function contactForm(v) {
+    if (!v) return;
+    const rows = v.contacts.map(c => Object.assign({}, c));
+    const paint = () => { $('ctRows').innerHTML = rows.map((c, i) => `<div class="pstep"><div class="row2"><input class="ffield" data-cf="name" data-i="${i}" placeholder="${esc(t('mxName'))}" value="${esc(c.name)}" dir="auto"><input class="ffield" data-cf="role" data-i="${i}" placeholder="${esc(t('mxRole'))}" value="${esc(c.role || '')}" dir="auto"></div>
+        <div class="row2"><input class="ffield" data-cf="email" data-i="${i}" type="email" dir="ltr" placeholder="${esc(t('mxEmail'))}" value="${esc(c.email || '')}"><input class="ffield" data-cf="phone" data-i="${i}" dir="ltr" placeholder="${esc(t('mxPhone'))}" value="${esc(c.phone || '')}"></div>
+        <button type="button" class="ghostbtn" data-cx="${i}">${esc(t('mxRemove'))}</button></div>`).join('');
+      $('ctRows').querySelectorAll('[data-cf]').forEach(inp => inp.oninput = () => { rows[+inp.dataset.i][inp.dataset.cf] = inp.value; });
+      $('ctRows').querySelectorAll('[data-cx]').forEach(b => b.onclick = () => { rows.splice(+b.dataset.cx, 1); paint(); }); };
+    showModal(`<h2>${esc(t('mxContacts'))} — ${esc(v.name)}</h2><form class="tform" id="cnF"><div id="ctRows"></div>
+      <button type="button" class="ghostbtn" id="ctAdd">${esc(t('mxNewContact'))}</button>
+      <div class="msg" id="cnMsg"></div><button class="primary" type="submit" id="cnGo">${esc(t('mxSave'))}</button></form>`, '');
+    if (!rows.length) rows.push({ name: '', role: '', email: '', phone: '' });
+    paint();
+    $('ctAdd').onclick = () => { rows.push({ name: '', role: '', email: '', phone: '' }); paint(); };
+    $('cnF').onsubmit = async ev => {
+      ev.preventDefault();
+      $('cnGo').disabled = true;
+      const err = await mxSave('vendorSave', { vendor: { id: v.id, name: v.name, types: v.types, phone: v.phone, email: v.email, notes: v.notes, active: v.active,
+        contacts: rows.map(c => ({ name: String(c.name || '').trim(), role: String(c.role || '').trim(), email: String(c.email || '').trim(), phone: String(c.phone || '').trim() })) } }, 'vendors');
+      if (err) { $('cnMsg').textContent = err; $('cnGo').disabled = false; }
+    };
+  }
+
+  /* ---- teams (groups of people), shown as a tab of Teams / Users ---- */
+  let teamTab = 'users';
+  function teamsTab() {
+    if (!mxNeed('teams', 'people')) return loadingBox();
+    const cards = mx.teams.map(g => `<button type="button" class="ccard" data-grpe="${esc(g.id)}"><div class="ic" style="${g.color ? `background:${esc(g.color)};color:#fff` : ''}">${esc(initials(g.name))}</div>
+      <div><b>${esc(g.name)}</b><div class="mini">${esc(t('mxMembersN', { n: g.members.length }))}${g.members.length ? ' · ' + esc(g.members.slice(0, 4).map(personName).join(', ')) + (g.members.length > 4 ? '…' : '') : ''}</div></div></button>`).join('');
+    return `<div class="toolbar" style="justify-content:flex-end"><button type="button" class="btn pri" data-mxact="newTeam">${svg('plus', 2.4)}<span>${esc(t('mxNewTeam'))}</span></button></div>
+      ${cards ? `<div class="cgrid">${cards}</div>` : `<div class="dempty">${esc(t('mxNone'))}</div>`}`;
+  }
+  function teamGroupForm(g) {
+    let color = g ? g.color : SWATCH[1];
+    const people = (mx.people || []);
+    showModal(`<h2>${esc(t(g ? 'mxEdit' : 'mxNewTeam'))}</h2><form class="tform" id="tgF" autocomplete="off">
+      ${fld('tgN', 'mxName', g ? g.name : '', { max: 60 })}
+      <label>${esc(t('mxColor'))}</label><div class="swatches" id="tgC">${SWATCH.map(x => `<button type="button" data-c="${x}" class="${x === color ? 'on' : ''}" style="background:${x}" aria-label="${x}"></button>`).join('')}</div>
+      <label>${esc(t('mxMembers'))}</label><div class="fgroup" style="max-height:260px;overflow:auto">${people.map(p => `<label class="chkrow"><input type="checkbox" value="${esc(p.username)}" ${g && g.members.indexOf(p.username) >= 0 ? 'checked' : ''}><span>${esc(p.name)}<small>${esc(roleName(p.role))}</small></span></label>`).join('')}</div>
+      <label for="tgD">${esc(t('mxNotes'))}</label><textarea class="ffield" id="tgD" dir="auto" maxlength="300">${esc(g ? g.notes : '')}</textarea>
+      <div class="msg" id="tgMsg"></div><button class="primary" type="submit" id="tgGo">${esc(t('mxSave'))}</button></form>`, '');
+    $('tgC').querySelectorAll('button').forEach(b => b.onclick = () => { color = b.dataset.c; $('tgC').querySelectorAll('button').forEach(o => o.classList.toggle('on', o === b)); });
+    $('tgF').onsubmit = async ev => {
+      ev.preventDefault();
+      const name = $('tgN').value.trim(); if (!name) { $('tgMsg').textContent = t('mxNeedName'); return; }
+      $('tgGo').disabled = true;
+      const members = [...document.querySelectorAll('#tgF .fgroup input:checked')].map(i => i.value);
+      const err = await mxSave('teamSave', { team: { id: g ? g.id : '', name, color, members, notes: $('tgD').value.trim() } }, 'teams');
+      if (err) { $('tgMsg').textContent = err; $('tgGo').disabled = false; }
+    };
+  }
+
+  /* ---- messages ---- */
+  let msChats = null, msSel = '', msMsgs = null, msFor = '', msBusy = false, mxTimer = null, msDraft = {};
+  const msSeenKey = () => 'holoul_msseen:' + me();
+  const msSeen = id => lsGet(msSeenKey(), {})[id] || 0;
+  function msMark(id, at) { const m = lsGet(msSeenKey(), {}); m[id] = Math.max(m[id] || 0, at || Date.now()); lsSet(msSeenKey(), m); }
+  function msUnread() { return msChats ? msChats.filter(c => c.lastAt && c.lastBy && !isFbUser(c.lastBy) && c.lastAt > msSeen(c.id) && !(section === 'messages' && c.id === msSel)).length : 0; }
+  function chatName(c) {
+    if (c.kind === 'all') return t('mxAllTeam');
+    if (c.kind === 'dm') return personName(c.members.find(m => !isFbUser(m)) || c.members[0]);
+    return c.name || c.members.map(personName).join(', ');
+  }
+  function msPoll() {
+    if (!FB() || msBusy || !session) return;
+    msBusy = true;
+    const before = msUnread(), sel = msChats && msChats.find(c => c.id === msSel), lastBefore = sel ? sel.lastAt : 0;
+    HS.api('chats', {}, 20000).then(r => {
+      if (!r || !r.ok) return;
+      const sig = c => (c || []).map(x => x.id + ':' + x.lastAt).join('|'), changed = sig(msChats) !== sig(r.chats);
+      msChats = r.chats;
+      const now = msChats.find(c => c.id === msSel);
+      if (section === 'messages' && now && now.lastAt !== lastBefore) msFor = '';   // new messages in the open conversation
+      if ($('dash').classList.contains('hidden')) return;
+      if ((section === 'messages' && changed) || msUnread() !== before) render();
+    }).catch(() => {}).finally(() => { msBusy = false; });
+  }
+  function msLoad(id) {
+    msFor = id; msMsgs = null;
+    HS.api('chatMessages', { id }, 20000).then(r => {
+      if (msFor !== id) return;
+      msMsgs = r && r.ok ? r.messages : [];
+      const c = msChats && msChats.find(x => x.id === id); msMark(id, c && c.lastAt);
+      if (section === 'messages') render();
+    }).catch(() => { if (msFor === id) { msMsgs = []; render(); } });
+  }
+  function messagesView() {
+    if (!msChats) { msPoll(); return loadingBox(); }
+    mxNeed('people');
+    if (!msSel && window.innerWidth >= 1024) msSel = 'all';
+    const list = `<div class="sh"><span>${esc(t('mxMessages'))}</span><span>${msChats.length}</span></div>` + msChats.map(c => {
+      const unread = c.lastAt && c.lastBy && !isFbUser(c.lastBy) && c.lastAt > msSeen(c.id) && c.id !== msSel;
+      return `<button type="button" class="srow ${c.id === msSel ? 'on' : ''}" data-chat="${esc(c.id)}"><div class="ic">${c.kind === 'all' ? svg('messages') : esc(initials(chatName(c)))}</div>
+        <div class="tx"><b>${esc(chatName(c))}</b><small>${esc(c.last || t('mxNoMsgYet'))}</small></div><div class="rt">${c.lastAt ? esc(ago(c.lastAt)) : ''}${unread ? '<div class="udot" style="margin:6px 0 0 auto"></div>' : ''}</div></button>`;
+    }).join('');
+    const c = msChats.find(x => x.id === msSel);
+    let det = `<div class="dempty">${esc(t('mxMsgHint'))}</div>`;
+    if (c) {
+      if (msFor !== c.id) msLoad(c.id);
+      const body = msMsgs === null ? loadingBox() : msMsgs.length ? msMsgs.map(m => `<div class="msg1 ${isFbUser(m.by) ? 'me' : ''}"><div class="avatar">${esc(initials(m.name))}</div>
+          <div class="bd"><b>${esc(m.name)}</b><small>${esc(fmtTime(m.ms))}</small><p dir="auto">${esc(m.text)}</p></div></div>`).join('') : `<div class="dempty">${esc(t('mxNoMsgYet'))}</div>`;
+      det = `<div class="dethd"><div><h3>${esc(chatName(c))}</h3><small class="mini">${c.kind === 'all' ? esc(t('mxAllTeam')) : esc(c.members.map(personName).join(', '))}</small></div></div>
+        <div class="msgs" id="msBox">${body}</div>
+        <div class="composer"><textarea id="msText" dir="auto" maxlength="1000" placeholder="${esc(t('mxWrite'))}">${esc(msDraft[c.id] || '')}</textarea><button type="button" class="btn pri" id="msSend">${esc(t('mxSend'))}</button></div>`;
+    }
+    return splitWrap(!!c && window.innerWidth < 1024, list, det);
+  }
+  const fmtTime = ms => { try { return new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+  async function msSendNow() {
+    const box = $('msText'), text = box ? box.value.trim() : '';
+    if (!text || !msSel) return;
+    $('msSend').disabled = true;
+    try {
+      const r = await HS.api('chatSend', { id: msSel, text }, 20000);
+      if (!r || !r.ok) { toast(trErr(r && r.error) || t('needOnline')); $('msSend').disabled = false; return; }
+      (msMsgs = msMsgs || []).push(r.message); delete msDraft[msSel];
+      const c = msChats.find(x => x.id === msSel); if (c) { c.last = (session.user.name.split(' ')[0] + ': ' + text).slice(0, 140); c.lastAt = r.message.ms; c.lastBy = me(); }
+      msMark(msSel, r.message.ms);
+      render();
+      setTimeout(() => { const b = $('msText'); if (b) b.focus(); }, 30);
+    } catch (e) { toast(e.auth ? t('sessionExpired') : t('needOnline')); const b = $('msSend'); if (b) b.disabled = false; }
+  }
+  async function newChatForm() {
+    await mxLoad('people');
+    const people = (mx.people || []).filter(p => !isFbUser(p.username));
+    showModal(`<h2>${esc(t('mxNewMsg'))}</h2><form class="tform" id="ncF" autocomplete="off">
+      <label>${esc(t('mxWho'))}</label><div class="fgroup" style="max-height:300px;overflow:auto">${people.map(p => `<label class="chkrow"><input type="checkbox" value="${esc(p.username)}"><span>${esc(p.name)}<small>${esc(roleName(p.role))}</small></span></label>`).join('')}</div>
+      <label for="ncN">${esc(t('mxGroupName'))}</label><input class="ffield" id="ncN" dir="auto" maxlength="60">
+      <div class="msg" id="ncMsg"></div><button class="primary" type="submit" id="ncGo">${esc(t('mxStart'))}</button></form>`, '');
+    $('ncF').onsubmit = async ev => {
+      ev.preventDefault();
+      const members = [...document.querySelectorAll('#ncF .fgroup input:checked')].map(i => i.value);
+      if (!members.length) { $('ncMsg').textContent = t('mxNeedWho'); return; }
+      $('ncGo').disabled = true;
+      try {
+        const r = await HS.api('chatOpen', { members, name: $('ncN').value.trim() }, 20000);
+        if (!r || !r.ok) { $('ncMsg').textContent = trErr(r && r.error) || t('needOnline'); $('ncGo').disabled = false; return; }
+        hideModal();
+        msChats = (msChats || []).filter(c => c.id !== r.chat.id); msChats.splice(1, 0, r.chat);
+        section = 'messages'; msSel = r.chat.id; msFor = '';
+        render();
+      } catch (e) { $('ncMsg').textContent = e.auth ? t('sessionExpired') : t('needOnline'); $('ncGo').disabled = false; }
+    };
+  }
+
+  /* ---- notifications (the in-app inbox) ---- */
+  let alList = null, alBusy = false;
+  const alSeenKey = () => 'holoul_alseen:' + me();
+  function alUnread() { const s = lsGet(alSeenKey(), 0); return alList ? alList.filter(a => a.at > s).length : 0; }
+  function alPoll() {
+    if (!FB() || alBusy || !session) return;
+    alBusy = true;
+    const before = alUnread();
+    HS.api('alerts', {}, 20000).then(r => { if (r && r.ok) { alList = r.alerts; if (alUnread() !== before && !$('dash').classList.contains('hidden')) render(); } })
+      .catch(() => {}).finally(() => { alBusy = false; });
+  }
+  function alText(a) {
+    const head = t('al.' + a.kind) !== 'al.' + a.kind ? t('al.' + a.kind) : a.kind;
+    const bits = [a.id, a.title].filter(Boolean).join(' · ');
+    return { head, line: bits + (a.text ? ' — ' + a.text : ''), by: a.by || '' };
+  }
+  function alertsModal() {
+    lsSet(alSeenKey(), Date.now());
+    const list = alList || [];
+    showModal(`<h2>${esc(t('mxAlerts'))}</h2>
+      <div>${list.map((a, i) => { const x = alText(a); return `<div class="alrow ${/^T-/.test(a.id || '') && isMgr() ? 'clickrow' : ''}" data-ali="${i}"><div class="avatar">${svg('bell')}</div>
+        <div class="tx"><b>${esc(x.head)}</b><small>${esc(x.line)}</small><small>${esc([x.by, ago(a.at)].filter(Boolean).join(' · '))}</small></div></div>`; }).join('') || `<div class="dempty">${esc(t('mxAlertsNone'))}</div>`}</div>
+      <div class="dact"><button type="button" class="ghostbtn" id="alClear" ${list.length ? '' : 'disabled'}>${esc(t('mxClear'))}</button><button type="button" class="ghostbtn" id="alSet">${esc(t('mxAlertSet'))}</button></div>`, '');
+    document.querySelectorAll('#taskBody [data-ali]').forEach(r => r.onclick = () => {
+      const a = list[+r.dataset.ali];
+      if (a && /^T-/.test(a.id || '') && isMgr() && data && data.tasks.some(x => x.id === a.id)) { section = 'tasks'; render(); taskDetail(a.id); }
+    });
+    $('alClear').onclick = async () => { try { await HS.api('alertsClear', {}, 20000); } catch (e) { /* offline */ } alList = []; hideModal(); render(); };
+    $('alSet').onclick = () => alertPrefsForm();
+    render();
+  }
+  async function alertPrefsForm() {
+    let r = null;
+    try { r = await HS.api('alertPrefs', {}, 20000); } catch (e) { r = null; }
+    if (!r || !r.ok) { toast(t('needOnline')); return; }
+    showModal(`<h2>${esc(t('mxAlertSet'))}</h2><p class="fnote">${esc(t('mxAlertSetHint'))}</p><form class="tform" id="apF">
+      ${r.kinds.map(k => `<label class="chkrow"><input type="checkbox" value="${esc(k)}" ${r.off.indexOf(k) < 0 ? 'checked' : ''}><span>${esc(t('al.' + k))}</span></label>`).join('')}
+      <div class="msg" id="apMsg"></div><button class="primary" type="submit" id="apGo">${esc(t('mxSave'))}</button></form>`, '');
+    $('apF').onsubmit = async ev => {
+      ev.preventDefault();
+      const off = [...document.querySelectorAll('#apF input')].filter(i => !i.checked).map(i => i.value);
+      $('apGo').disabled = true;
+      const err = await mxSave('alertPrefsSave', { off }, null);
+      if (err) { $('apMsg').textContent = err; $('apGo').disabled = false; } else alPoll();
+    };
+  }
+  /** Keeps notifications and the messages badge fresh while the dashboard is open. */
+  function mxStart() {
+    if (!FB()) return;
+    alPoll(); msPoll();
+    clearInterval(mxTimer);
+    let tick = 0;
+    mxTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || $('dash').classList.contains('hidden')) return;
+      msPoll();
+      if (++tick % 4 === 0 || !alList) alPoll();
+    }, 15000);
+  }
+
+  /* ================= work orders, MaintainX style: filter chips, My Filters, list / table / workload, hold, time & cost ================= */
+  Object.assign(I18N.en, {
+    wtNone: 'None', 'wt.Reactive': 'Reactive', 'wt.Preventive': 'Preventive', 'wt.Other': 'Other', wtLabel: 'Work type', wtAll: 'All work types',
+    fStart: 'Start date', fEstT: 'Estimated time', fEstH: 'Hours', fEstM: 'Minutes', fVendors: 'Vendors', fVendorsHint: 'Hold Ctrl (or long-press) to choose more than one.',
+    dueAll: 'Any due date', dueOver: 'Overdue', dueToday: 'Due today', dueWeek: 'Due in 7 days', dueNext: 'Due next week', dueNone: 'No due date',
+    prioAll: 'All priorities', myFilters: 'My Filters', myfSave: 'Save the current filters', myfName: 'Name of this filter', myfNone: 'No saved filters yet.', myfApply: 'Apply',
+    myfDel: 'Delete', myfClear: 'Clear filters', colHold: 'On hold', holdBtn: 'Put on hold', holdWhy: 'Why is it on hold? (e.g. waiting for parts)', holdResume: 'Resume',
+    holdTag: 'On hold', holdNeed: 'Write why it is on hold', tcTitle: 'Time & Cost', tcEst: 'Estimated', tcHours: 'Time logged', tcOther: 'Other costs', tcAdd: 'Add cost',
+    tcDesc: 'What for (e.g. crane hire)', tcAmt: 'Amount', tcTotal: 'Other costs total', tcNeed: 'Describe the cost and enter an amount', aCopy: 'Copy', aPrint: 'Export PDF',
+    tdTodo: 'To Do', tdDone: 'Done', colsBtn: 'Columns', colsTitle: 'Table columns', wlPerson: 'Person', wlOpen: 'Open', wlHold: 'On hold', wlOver: 'Overdue', wlEst: 'Planned hours',
+    wlHint: 'Open work assigned to each person. Planned hours add up the estimated time of their open work orders.',
+    'tc.id': 'ID', 'tc.title': 'Title', 'tc.status': 'Status', 'tc.priority': 'Priority', 'tc.assignee': 'Assigned to', 'tc.due': 'Due date', 'tc.start': 'Start date',
+    'tc.asset': 'Asset', 'tc.location': 'Location', 'tc.type': 'Work type', 'tc.category': 'Category', 'tc.est': 'Estimated time', 'tc.created': 'Created', 'tc.updated': 'Last updated'
+  });
+  let prioF = '', typeF = '', dueF = '', tSel = '', tTab = 'todo', tSort = { k: 'due', dir: 1 };
+  const isoPlus = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const estText = m => { m = Number(m) || 0; if (!m) return ''; const h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' : '') + (h && r ? ' ' : '') + (r ? r + ' min' : ''); };
+  const openish = x => x.status === 'Open' || x.status === 'In progress';
+  function dueOk(x) {
+    if (!dueF) return true;
+    const d = todayISO();
+    if (dueF === 'none') return !x.due;
+    if (!x.due) return false;
+    if (dueF === 'over') return isLate(x);
+    if (dueF === 'today') return x.due === d;
+    if (dueF === 'week') return x.due >= d && x.due <= isoPlus(d, 6);
+    if (dueF === 'next') return x.due >= isoPlus(d, 7) && x.due <= isoPlus(d, 13);
+    return true;
+  }
+  function filterChips() {
+    const sel = (id, on, opts) => `<select id="${id}" class="fchip ${on ? 'on' : ''}">${opts}</select>`;
+    const o = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
+    const people = data.assignable.map(p => o(p.username, p.name, who)).join('');
+    const lines = [...new Set(eqActive().map(e => e.line).concat(data.tasks.map(x => x.line)).filter(Boolean))].sort();
+    return `<div class="fchips">
+      ${sel('dWho', who, o('', t('fAll'), who) + people)}
+      ${sel('dDue', dueF, [['', 'dueAll'], ['over', 'dueOver'], ['today', 'dueToday'], ['week', 'dueWeek'], ['next', 'dueNext'], ['none', 'dueNone']].map(([v, k]) => o(v, t(k), dueF)).join(''))}
+      ${lines.length ? sel('dLine', lineF, o('', t('fLineAll'), lineF) + lines.map(l => o(l, l, lineF)).join('')) : ''}
+      ${sel('dPrio', prioF, o('', t('prioAll'), prioF) + ['Urgent', 'High', 'Normal', 'Low'].map(p => o(p, t('prio.' + p), prioF)).join(''))}
+      ${FB() ? sel('dType', typeF, o('', t('wtAll'), typeF) + ['Reactive', 'Preventive', 'Other'].map(w => o(w, t('wt.' + w), typeF)).join('')) : ''}
+      ${sel('dCat', catF, o('', t('fCatAll'), catF) + allCats().filter(c => c.value).map(c => o(c.value, c.label, catF)).join(''))}
+      <input id="dQ" class="grow" type="search" dir="auto" placeholder="${esc(t('fSearch'))}" value="${esc(q)}">
+      <button class="btn" type="button" id="dMyF">${svg('filter')}<span>${esc(t('myFilters'))}</span></button>
+      ${tView === 'table' ? `<button class="btn" type="button" id="dCols">${esc(t('colsBtn'))}</button>` : ''}
+      <button class="btn" type="button" id="dRules">${esc(t('aList'))}</button>
+      <button class="btn" type="button" id="dLimits">${esc(t('lmTitle'))}</button></div>`;
+  }
+  function tasksView() {
+    if (FB()) mxNeed('categories', 'vendors');
+    return filterChips() + `<div id="dBoard">${viewInner()}</div>`;
+  }
+  function viewInner() {
+    if (tView === 'table') return tableHtml();
+    if (tView === 'workload') return workloadHtml();
+    if (tView === 'list') return listHtml();
+    return `<div class="board${FB() ? ' four' : ''}">${boardHtml()}</div>`;
+  }
+  function renderBoardOnly() {
+    const b = $('dBoard'); if (!b) return;
+    b.innerHTML = viewInner();
+    bindView(b);
+  }
+  function bindView(root) {
+    root.querySelectorAll('[data-tid]').forEach(x => x.onclick = () => taskDetail(x.dataset.tid));
+    root.querySelectorAll('[data-tsel]').forEach(x => x.onclick = () => { tSel = x.dataset.tsel; taskDetail(tSel); });
+    root.querySelectorAll('[data-ttb]').forEach(x => x.onclick = () => { tTab = x.dataset.ttb; renderBoardOnly(); });
+    root.querySelectorAll('[data-tsort]').forEach(x => x.onclick = () => { const k = x.dataset.tsort; tSort = { k, dir: tSort.k === k ? -tSort.dir : 1 }; renderBoardOnly(); });
+    root.querySelectorAll('[data-wlwho]').forEach(x => x.onclick = () => { who = x.dataset.wlwho; tView = 'board'; lsSet('holoul_tview', tView); render(); });
+    if (tView === 'list' && tSel && $('dPanel') && window.innerWidth >= 1024) {
+      if (data.tasks.some(x => x.id === tSel)) taskDetail(tSel); else tSel = '';
+    }
+  }
+  function bindTasksMx() {
+    if (section !== 'tasks' || !data) return;
+    const ch = (id, fn) => { const el = $(id); if (el) el.onchange = () => { fn(el.value); render(); }; };
+    ch('dDue', v => { dueF = v; }); ch('dPrio', v => { prioF = v; }); ch('dType', v => { typeF = v; });
+    const mf = $('dMyF'); if (mf) mf.onclick = myFiltersModal;
+    const cl = $('dCols'); if (cl) cl.onclick = columnsModal;
+    const b = $('dBoard'); if (b) bindView(b);
+  }
+
+  /* board cards and the To Do list */
+  function boardHtml() {
+    const list = filtered();
+    const since = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10);
+    const cols = [['colOpen', list.filter(x => x.status === 'Open' && !x.hold)], ['colProg', list.filter(x => x.status === 'In progress' && !x.hold)]];
+    if (FB()) cols.push(['colHold', list.filter(x => openish(x) && x.hold)]);
+    cols.push(['colDone', list.filter(x => x.status === 'Done' && String(x.done).slice(0, 10) >= since)]);
+    return cols.map(([k, l]) => `<div class="bcol"><h5>${esc(t(k))}<span>${l.length}</span></h5>${l.map(card).join('') || `<div class="dempty">—</div>`}</div>`).join('');
+  }
+  function listHtml() {
+    const all = filtered(), since = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    const todo = all.filter(openish), done = all.filter(x => x.status === 'Done' && String(x.done).slice(0, 10) >= since);
+    const shown = (tTab === 'done' ? done : todo).slice().sort((a, b) => (isLate(b) - isLate(a)) || String(a.due || '9999').localeCompare(String(b.due || '9999')));
+    const row = x => `<button type="button" class="srow ${x.id === tSel ? 'on' : ''}" data-tsel="${esc(x.id)}"><div class="ic">${esc(initials(x.assigneeName || nameOf(x.assignee)))}</div>
+      <div class="tx"><b>${esc(x.title)}</b><small>${esc([x.id, x.equipment, x.assigneeName || nameOf(x.assignee)].filter(Boolean).join(' · '))}</small>
+        <div class="tmeta" style="margin:4px 0 0">${x.hold ? `<span class="holdtag">${esc(t('holdTag'))}</span>` : `<span class="chip ${STATUS_CLASS(x.status)}">${esc(t('status.' + x.status))}</span>`}<span class="chip prio ${esc(x.priority)}">${esc(t('prio.' + x.priority))}</span></div></div>
+      <div class="rt">${x.due ? `<span class="${isLate(x) ? 'late' : ''}">${esc(shortDate(x.due))}</span>` : ''}</div></button>`;
+    return `<div class="split${tSel && window.innerWidth < 1024 ? '' : ''}"><div class="slist"><div class="sh"><div class="vsw"><button type="button" data-ttb="todo" class="${tTab !== 'done' ? 'on' : ''}">${esc(t('tdTodo'))} (${todo.length})</button><button type="button" data-ttb="done" class="${tTab === 'done' ? 'on' : ''}">${esc(t('tdDone'))} (${done.length})</button></div></div>
+      ${shown.map(row).join('') || `<div class="dempty">${esc(t('noData'))}</div>`}</div>
+      <div class="sdet" id="dPanel"><div class="dempty">${esc(t('mxPick'))}</div></div></div>`;
+  }
+
+  /* table view with chosen columns */
+  const TCOLS = ['id', 'title', 'status', 'priority', 'assignee', 'due', 'start', 'asset', 'location', 'type', 'category', 'est', 'created', 'updated'];
+  const tcols = () => lsGet('holoul_tcols', ['id', 'title', 'status', 'priority', 'assignee', 'due', 'asset', 'type']).filter(c => TCOLS.indexOf(c) >= 0);
+  function tcell(x, c) {
+    switch (c) {
+      case 'id': return `<span class="eqno">${esc(x.id)}</span>`;
+      case 'title': return `<b>${esc(x.title)}</b>`;
+      case 'status': return x.hold ? `<span class="holdtag">${esc(t('holdTag'))}</span>` : `<span class="chip ${STATUS_CLASS(x.status)}">${esc(t('status.' + x.status))}</span>`;
+      case 'priority': return `<span class="chip prio ${esc(x.priority)}">${esc(t('prio.' + x.priority))}</span>`;
+      case 'assignee': return esc(x.assigneeName || nameOf(x.assignee));
+      case 'due': return x.due ? `<span class="${isLate(x) ? 'late' : ''}">${esc(shortDate(x.due))}</span>` : '—';
+      case 'start': return x.start ? esc(shortDate(x.start)) : '—';
+      case 'asset': return x.equipment ? esc(eqLabel(x)) : '—';
+      case 'location': return esc([x.line, x.location].filter(Boolean).join(' · ') || '—');
+      case 'type': return x.workType ? esc(t('wt.' + x.workType)) : '—';
+      case 'category': return x.category ? esc(catLabel(x.category)) : '—';
+      case 'est': return esc(estText(x.estMin) || '—');
+      case 'created': return esc(fmtStamp(x.created));
+      case 'updated': return x.updated ? esc(fmtStamp(x.updated)) : '—';
+    }
+    return '';
+  }
+  const SORTV = { id: x => x.id, title: x => x.title.toLowerCase(), status: x => (x.hold ? 'Hold' : x.status), priority: x => ({ Urgent: 0, High: 1, Normal: 2, Low: 3 })[x.priority],
+    assignee: x => (x.assigneeName || '').toLowerCase(), due: x => x.due || '9999', start: x => x.start || '9999', asset: x => (x.equipment || '').toLowerCase(),
+    location: x => (x.line || '') + (x.location || ''), type: x => x.workType || '~', category: x => x.category || '~', est: x => Number(x.estMin) || 0, created: x => x.created, updated: x => x.updated || '' };
+  function tableHtml() {
+    const cols = tcols(), f = SORTV[tSort.k] || SORTV.due;
+    const list = filtered().slice().sort((a, b) => { const p = f(a), q2 = f(b); return (p < q2 ? -1 : p > q2 ? 1 : 0) * tSort.dir; });
+    return `<section class="dcard"><div class="tscroll"><table class="dtable"><thead><tr>${cols.map(c => `<th data-tsort="${c}" style="cursor:pointer">${esc(t('tc.' + c))}${tSort.k === c ? (tSort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>
+      <tbody>${list.map(x => `<tr class="clickrow" data-tid="${esc(x.id)}">${cols.map(c => `<td>${tcell(x, c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="dempty">${esc(t('noData'))}</td></tr>`}</tbody></table></div></section>`;
+  }
+  function columnsModal() {
+    const on = tcols();
+    showModal(`<h2>${esc(t('colsTitle'))}</h2><form class="tform" id="colF"><div class="colmenu">${TCOLS.map(c => `<label class="chkrow"><input type="checkbox" value="${c}" ${on.indexOf(c) >= 0 ? 'checked' : ''} ${c === 'title' ? 'disabled' : ''}><span>${esc(t('tc.' + c))}</span></label>`).join('')}</div>
+      <button class="primary" type="submit">${esc(t('mxSave'))}</button></form>`, '');
+    $('colF').onsubmit = ev => {
+      ev.preventDefault();
+      const pick = [...document.querySelectorAll('#colF input')].filter(i => i.checked || i.value === 'title').map(i => i.value);
+      lsSet('holoul_tcols', TCOLS.filter(c => pick.indexOf(c) >= 0)); hideModal(); render();
+    };
+  }
+
+  /* workload: open work per person */
+  function workloadHtml() {
+    const list = filtered().filter(openish);
+    const rows = data.assignable.map(p => {
+      const mine = list.filter(x => x.assignee.toLowerCase() === p.username.toLowerCase());
+      const hold = mine.filter(x => x.hold).length, over = mine.filter(isLate).length, est = mine.reduce((a, x) => a + (Number(x.estMin) || 0), 0);
+      return { p, n: mine.length, hold, over, est };
+    }).sort((a, b) => b.n - a.n || a.p.name.localeCompare(b.p.name));
+    const max = Math.max(1, ...rows.map(r => r.n));
+    return `<section class="dcard"><p class="fnote">${esc(t('wlHint'))}</p><div class="tscroll"><table class="dtable"><thead><tr><th>${esc(t('wlPerson'))}</th><th class="num">${esc(t('wlOpen'))}</th>${FB() ? `<th class="num">${esc(t('wlHold'))}</th>` : ''}<th class="num">${esc(t('wlOver'))}</th>${FB() ? `<th class="num">${esc(t('wlEst'))}</th>` : ''}<th></th></tr></thead>
+      <tbody>${rows.map(r => `<tr class="clickrow" data-wlwho="${esc(r.p.username)}"><td><b>${esc(r.p.name)}</b><small>${esc(roleName(r.p.role))}</small></td><td class="num">${r.n}</td>${FB() ? `<td class="num">${r.hold}</td>` : ''}<td class="num ${r.over ? 'late' : ''}">${r.over}</td>${FB() ? `<td class="num">${esc(estText(r.est) || '—')}</td>` : ''}
+        <td><div class="wlbar" style="width:${Math.max(8, Math.round(r.n / max * 100))}%"><i class="a" style="width:${r.n ? Math.round((r.n - r.hold - r.over) / r.n * 100) : 0}%"></i><i class="b" style="width:${r.n ? Math.round(r.hold / r.n * 100) : 0}%"></i><i class="c" style="width:${r.n ? Math.round(r.over / r.n * 100) : 0}%"></i></div></td></tr>`).join('')}</tbody></table></div></section>`;
+  }
+
+  /* My Filters: saved per person on this device */
+  function myFiltersModal() {
+    const k = 'holoul_myf:' + me(), saved = lsGet(k, []);
+    showModal(`<h2>${esc(t('myFilters'))}</h2>
+      <div>${saved.map((f, i) => `<div class="rprow"><div><b>${esc(f.name)}</b></div><div class="dtools"><button type="button" class="btn" data-mfa="${i}">${esc(t('myfApply'))}</button><button type="button" class="ghostbtn" data-mfd="${i}">${esc(t('myfDel'))}</button></div></div>`).join('') || `<p class="mini">${esc(t('myfNone'))}</p>`}</div>
+      <form class="tform" id="mfF" style="margin-top:14px"><label for="mfN">${esc(t('myfSave'))}</label><input class="ffield" id="mfN" dir="auto" maxlength="40" placeholder="${esc(t('myfName'))}">
+        <div class="dact"><button class="ghostbtn" type="button" id="mfClr">${esc(t('myfClear'))}</button><button class="primary" type="submit">${esc(t('mxSave'))}</button></div></form>`, '');
+    const apply = f => { who = f.who || ''; dueF = f.due || ''; lineF = f.line || ''; prioF = f.prio || ''; typeF = f.type || ''; catF = f.cat || ''; q = f.q || ''; hideModal(); render(); };
+    document.querySelectorAll('#taskBody [data-mfa]').forEach(b => b.onclick = () => apply(saved[+b.dataset.mfa]));
+    document.querySelectorAll('#taskBody [data-mfd]').forEach(b => b.onclick = () => { saved.splice(+b.dataset.mfd, 1); lsSet(k, saved); myFiltersModal(); });
+    $('mfClr').onclick = () => apply({});
+    $('mfF').onsubmit = ev => {
+      ev.preventDefault();
+      const name = $('mfN').value.trim(); if (!name) return;
+      saved.push({ name, who, due: dueF, line: lineF, prio: prioF, type: typeF, cat: catF, q });
+      lsSet(k, saved.slice(-20)); myFiltersModal();
+    };
+  }
+
+  /* the detail: in the side panel (List view, wide screen) or the usual window */
+  function showTask(html, label) {
+    const p = $('dPanel');
+    if (p && section === 'tasks' && tView === 'list' && window.innerWidth >= 1024) {
+      hideModal(); $('taskBody').innerHTML = '';
+      p.innerHTML = `<div class="tmeta" style="justify-content:space-between"><span class="eqno">${esc(label)}</span></div>` + html;
+      tSel = label;
+      document.querySelectorAll('[data-tsel]').forEach(b => b.classList.toggle('on', b.dataset.tsel === label));
+      return;
+    }
+    showModal(html, label);
+  }
+  /** Changes a few fields and shows the work order again. */
+  async function taskPatch(id, patch) {
+    try {
+      const r = await HS.api('taskEdit', { task: Object.assign({ id }, patch) }, 30000);
+      if (!r || !r.ok) { toast(trErr(r && r.error) || t('needOnline')); return; }
+      upsert(r.task); toast(t('saved')); renderBoardOnly(); taskDetail(id);
+    } catch (e) { toast(e.auth ? t('sessionExpired') : t('needOnline')); }
+  }
+  async function taskHold(id, on, note) {
+    try {
+      const r = await HS.api('taskHold', { id, hold: on, note }, 30000);
+      if (!r || !r.ok) { toast(trErr(r && r.error) || t('needOnline')); return; }
+      upsert(r.task); toast(t('saved')); renderBoardOnly(); taskDetail(id);
+    } catch (e) { toast(e.auth ? t('sessionExpired') : t('needOnline')); }
+  }
+  /** Extra lines in the detail: work type, dates, estimate, vendors, and the Time & Cost block. */
+  function taskMxInfo(x, info) {
+    if (!FB()) return;
+    if (x.workType) info.push([t('wtLabel'), esc(t('wt.' + x.workType))]);
+    if (x.start) info.push([t('fStart'), esc(shortDate(x.start))]);
+    if (x.vendorIds && x.vendorIds.length) { mxNeed('vendors'); info.push([t('fVendors'), esc(x.vendorIds.map(vendorName).join(', '))]); }
+  }
+  function taskMxBlock(x) {
+    if (!FB()) return '';
+    const mgr = isMgr(), open = openish(x), costs = x.costs || [], sum = costs.reduce((a, c) => a + (Number(c.a) || 0), 0);
+    const hold = !open ? '' : x.hold
+      ? `<div class="banner"><span class="holdtag">${esc(t('holdTag'))}</span><span style="flex:1">${esc(x.holdNote)}</span>${mgr || isFbUser(x.assignee) ? `<button type="button" id="dHoldOff">${esc(t('holdResume'))}</button>` : ''}</div>`
+      : (mgr || isFbUser(x.assignee)) ? `<div class="reass" style="margin-bottom:12px"><input class="ffield" id="dHoldNote" dir="auto" maxlength="300" placeholder="${esc(t('holdWhy'))}" style="margin:0"><button type="button" class="btn" id="dHoldOn">${esc(t('holdBtn'))}</button></div>` : '';
+    const rows = costs.map((c, i) => `<div class="rprow"><div><b>${esc(c.d)}</b></div><div class="dtools"><span>${esc(money(c.a))}</span>${mgr && x.status !== 'Cancelled' ? `<button type="button" class="iconbtn sm" data-cdel="${i}" aria-label="${esc(t('mxRemove'))}" title="${esc(t('mxRemove'))}">×</button>` : ''}</div></div>`).join('');
+    return `${hold}<div class="dsec"><h5>${esc(t('tcTitle'))}</h5>
+      <div class="kv"><div><small>${esc(t('tcEst'))}</small><b>${esc(estText(x.estMin) || '—')}</b></div><div><small>${esc(t('tcHours'))}</small><b>${x.hours ? esc(x.hours) + ' h' : '—'}</b></div><div><small>${esc(t('tcTotal'))}</small><b>${esc(money(sum))}</b></div></div>
+      ${rows ? `<div style="margin-top:8px">${rows}</div>` : ''}
+      ${mgr && x.status !== 'Cancelled' ? `<div class="row2" style="margin-top:8px"><input class="ffield" id="dCostD" dir="auto" maxlength="80" placeholder="${esc(t('tcDesc'))}"><div class="reass"><input class="ffield" id="dCostA" inputmode="decimal" placeholder="${esc(t('tcAmt'))}"><button type="button" class="btn" id="dCostAdd">${esc(t('tcAdd'))}</button></div></div>` : ''}</div>
+      <div class="dact"><button type="button" class="ghostbtn" id="dCopy">${esc(t('aCopy'))}</button><button type="button" class="ghostbtn" id="dPrint">${esc(t('aPrint'))}</button></div>`;
+  }
+  function bindTaskMx(x, html) {
+    if (!FB()) return;
+    const on = (i, fn) => { const el = $(i); if (el) el.onclick = fn; };
+    on('dHoldOn', () => { const n = $('dHoldNote').value.trim(); if (!n) { toast(t('holdNeed')); return; } taskHold(x.id, true, n); });
+    on('dHoldOff', () => taskHold(x.id, false, ''));
+    on('dCostAdd', () => {
+      const d = $('dCostD').value.trim(), a = Number(String($('dCostA').value).replace(',', '.'));
+      if (!d || !(a >= 0) || $('dCostA').value.trim() === '') { toast(t('tcNeed')); return; }
+      taskPatch(x.id, { costs: (x.costs || []).concat([{ d, a }]) });
+    });
+    document.querySelectorAll('[data-cdel]').forEach(b => b.onclick = () => { const c = (x.costs || []).slice(); c.splice(+b.dataset.cdel, 1); taskPatch(x.id, { costs: c }); });
+    on('dCopy', () => taskForm(null, x));
+    on('dPrint', () => printBox(`<h1>${esc(x.id)} — ${esc(x.title)}</h1>` + html.replace(/<button[\s\S]*?<\/button>/g, '').replace(/<input[^>]*>/g, '')));
+  }
+
   window.HoloulDash = {
     open,
     link,
@@ -3103,6 +4005,8 @@
       eqSel = null; eqHistKey = ''; eqAll = null; eqErr = ''; eqShowDel = false; armKey = '';
       rpData = null; rpErr = ''; rqData = null; rqErr = ''; scData = null; scErr = ''; scFrom = ''; scSel = ''; coData = null; coErr = ''; prcData = null; prcRuns = null; prcErr = ''; puData = null; puErr = ''; spData = null; spErr = ''; spSel = null; spStock = {}; spLowKeys = []; spVendors = []; pinfo = null; pinfoKey = ''; spShowDel = false; eqOffline = {}; dtData = null; dtKey = ''; pendingAsset = ''; pendingPart = null;
       teamData = null; teamErr = ''; peopleList = null; phState = { id: '', photos: null, err: '' };
+      Object.keys(mx).forEach(k => { mx[k] = null; }); msChats = null; msSel = ''; msMsgs = null; msFor = ''; alList = null; clearInterval(mxTimer);
+      locSel = ''; locIn = ''; venSel = ''; tSel = ''; prioF = ''; typeF = ''; dueF = ''; teamTab = 'users';
     }
   };
 })();

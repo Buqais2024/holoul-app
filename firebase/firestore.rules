@@ -38,9 +38,13 @@ service cloud.firestore {
         && str(d.uid, 128) && d.gen is int && d.gen >= 1;
     }
     function validEquipment(d) {
-      return d.keys().hasOnly(['name', 'no', 'line', 'loc', 'cat', 'status', 'auto', 'seq', 'updated', 'updatedBy'])
+      return d.keys().hasOnly(['name', 'no', 'line', 'loc', 'cat', 'status', 'auto', 'seq', 'updated', 'updatedBy',
+                               'crit', 'type', 'maker', 'model', 'serial', 'parent', 'team', 'vendorIds', 'desc', 'locId'])
         && str(d.name, 120) && d.name.size() > 0 && str(d.no, 60) && str(d.line, 80) && d.line.size() > 0
-        && str(d.loc, 40) && str(d.cat, 80) && d.status in ['Active', 'Deleted'] && str(d.auto, 500) && d.seq is number;
+        && str(d.loc, 40) && str(d.cat, 80) && d.status in ['Active', 'Deleted'] && str(d.auto, 500) && d.seq is number
+        && d.get('crit', '') in ['', 'Low', 'Medium', 'High'] && str(d.get('type', ''), 60) && str(d.get('maker', ''), 80)
+        && str(d.get('model', ''), 80) && str(d.get('serial', ''), 80) && str(d.get('parent', ''), 40) && str(d.get('team', ''), 40)
+        && d.get('vendorIds', []) is list && d.get('vendorIds', []).size() <= 10 && str(d.get('desc', ''), 1000) && str(d.get('locId', ''), 40);
     }
     function validSpare(d) {
       return d.keys().hasOnly(['kind', 'no', 'brand', 'desc', 'qty', 'name', 'required', 'available', 'used',
@@ -146,14 +150,21 @@ service cloud.firestore {
                                'priority', 'due', 'link', 'status', 'started', 'done', 'doneNote', 'donePhoto', 'updated', 'updatedAt',
                                'updatedBy', 'equipmentNo', 'line', 'location', 'category', 'needNote', 'needPhoto', 'approval', 'approvalBy',
                                'hours', 'source', 'assets', 'needSignature', 'signed', 'signedName', 'procedure', 'mentioned', 'reminded',
-                               'assetNos', 'limitId', 'runId'])
+                               'assetNos', 'limitId', 'runId', 'workType', 'start', 'estMin', 'vendorIds', 'costs', 'hold', 'holdNote'])
         && d.id == id && id.matches('^T-[0-9]{4,}$') && d.get('assetNos', []) is list && d.get('assetNos', []).size() <= 8
         && str(d.title, 140) && d.title.size() > 0 && str(d.details, 2000) && str(d.assignee, 30) && str(d.createdBy, 30)
         && d.status in ['Open', 'In progress', 'Done', 'Cancelled'] && d.priority in ['Low', 'Normal', 'High', 'Urgent']
         && d.approval in ['', 'Required', 'Pending', 'Approved'] && d.needNote is bool && d.needPhoto is bool
         && d.needSignature is bool && d.signed is bool && str(d.doneNote, 2000) && str(d.donePhoto, 300)
         && d.assets is list && d.assets.size() <= 8 && d.mentioned is list && d.mentioned.size() <= 60
-        && d.updatedAt == request.time && d.updatedBy == uname();
+        && d.updatedAt == request.time && d.updatedBy == uname()
+        // MaintainX-style fields (all optional, so older work orders stay valid)
+        && d.get('workType', '') in ['', 'Reactive', 'Preventive', 'Other'] && str(d.get('start', ''), 10)
+        && d.get('estMin', 0) is number && d.get('estMin', 0) >= 0 && d.get('estMin', 0) <= 100000
+        && d.get('vendorIds', []) is list && d.get('vendorIds', []).size() <= 10
+        && d.get('costs', []) is list && d.get('costs', []).size() <= 20
+        && d.get('hold', false) is bool && str(d.get('holdNote', ''), 300)
+        && (d.get('hold', false) == false || d.status in ['Open', 'In progress']);
     }
     // The person doing the job: Start, Done (with what the job asks for), or touch up a finished job. Nothing else.
     function finishOk(o, n, id) {
@@ -163,9 +174,16 @@ service cloud.firestore {
         && (o.get('procedure', '') == '' || exists(/databases/$(db)/documents/taskRuns/$(id)));
     }
     function workerUpdate(o, n, id) {
-      return o.assignee == uname() && o.status != 'Cancelled'
-        && n.diff(o).affectedKeys().hasOnly(['status', 'started', 'done', 'doneNote', 'donePhoto', 'hours', 'signed', 'signedName',
-                                             'approval', 'updated', 'updatedAt', 'updatedBy'])
+      return o.assignee == uname() && o.status != 'Cancelled' && (holdOnly(o, n) || workerStep(o, n, id));
+    }
+    // Put your own open job on hold (with a reason), or take it off hold. Nothing else changes.
+    function holdOnly(o, n) {
+      return o.status in ['Open', 'In progress'] && n.status == o.status
+        && n.diff(o).affectedKeys().hasOnly(['hold', 'holdNote', 'updated', 'updatedAt', 'updatedBy']);
+    }
+    function workerStep(o, n, id) {
+      return n.diff(o).affectedKeys().hasOnly(['status', 'started', 'done', 'doneNote', 'donePhoto', 'hours', 'signed', 'signedName',
+                                             'approval', 'updated', 'updatedAt', 'updatedBy', 'hold', 'holdNote'])
         && ((o.status == 'Open' && n.status == 'In progress' && n.approval == o.approval)
             || (o.status in ['Open', 'In progress'] && n.status == 'Done' && finishOk(o, n, id))
             || (o.status == 'Done' && n.status == 'Done' && n.approval == o.approval && n.signed == o.signed));
@@ -444,8 +462,10 @@ service cloud.firestore {
     match /vendors/{id} {
       allow read: if can('spares');
       allow create, update: if can('spares') && id.matches('^V[0-9]{3,}$') && request.resource.data.id == id && stamped(request.resource.data)
-        && request.resource.data.keys().hasOnly(['id', 'name', 'phone', 'email', 'notes', 'active', 'updated', 'updatedBy'])
-        && str(request.resource.data.name, 80) && str(request.resource.data.notes, 300);
+        && request.resource.data.keys().hasOnly(['id', 'name', 'phone', 'email', 'notes', 'active', 'updated', 'updatedBy', 'contacts', 'types'])
+        && str(request.resource.data.name, 80) && str(request.resource.data.notes, 300)
+        && request.resource.data.get('contacts', []) is list && request.resource.data.get('contacts', []).size() <= 20
+        && str(request.resource.data.get('types', ''), 120);
     }
 
     // Procedures: the supervisor writes them; anyone runs them. A run on a work order leaves taskRuns/<order>, once.
@@ -585,6 +605,76 @@ service cloud.firestore {
     }
 
     // everything else: closed
+    // ================= MaintainX-style pages: locations, categories, teams, messages, notification settings =================
+
+    // Locations (a tree: parent is another location's id), categories and teams: everyone reads, a supervisor writes.
+    match /locations/{id} {
+      allow read: if authed();
+      allow create, update: if isManager() && id.matches('^L[a-z0-9]{4,24}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.keys().hasOnly(['id', 'name', 'parent', 'notes', 'active', 'updated', 'updatedBy'])
+        && str(request.resource.data.name, 80) && request.resource.data.name.size() > 0 && str(request.resource.data.parent, 30)
+        && request.resource.data.parent != id && str(request.resource.data.notes, 500) && request.resource.data.active is bool;
+    }
+    match /categories/{id} {
+      allow read: if authed();
+      allow create, update: if isManager() && id.matches('^C[a-z0-9]{4,24}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.keys().hasOnly(['id', 'name', 'color', 'icon', 'active', 'updated', 'updatedBy'])
+        && str(request.resource.data.name, 40) && request.resource.data.name.size() > 0 && str(request.resource.data.color, 9)
+        && str(request.resource.data.icon, 8) && request.resource.data.active is bool;
+    }
+    match /teams/{id} {
+      allow read: if authed();
+      allow create, update: if isManager() && id.matches('^G[a-z0-9]{4,24}$') && request.resource.data.id == id && stamped(request.resource.data)
+        && request.resource.data.keys().hasOnly(['id', 'name', 'color', 'members', 'notes', 'active', 'updated', 'updatedBy'])
+        && str(request.resource.data.name, 60) && request.resource.data.name.size() > 0 && str(request.resource.data.color, 9)
+        && request.resource.data.members is list && request.resource.data.members.size() <= 60
+        && str(request.resource.data.notes, 300) && request.resource.data.active is bool;
+    }
+
+    // Messages. "all" = everyone signed in; "dm_<a>__<b>" = two people (names in order); "g_..." = a group with a member list.
+    function chatPath(c) { return /databases/$(db)/documents/chats/$(c); }
+    function inChat(c) {
+      return authed() && (c == 'all' || (exists(chatPath(c)) && uname() in get(chatPath(c)).data.members));
+    }
+    function validChatNew(c, d) {
+      return d.keys().hasOnly(['id', 'kind', 'name', 'members', 'by', 'at', 'last', 'lastAt', 'lastBy']) && d.id == c && d.by == uname()
+        && d.at == request.time && d.last == '' && d.lastBy == '' && d.members is list && str(d.name, 60) && (
+          (c == 'all' && d.kind == 'all' && d.members.size() == 0)
+          || (d.kind == 'dm' && d.members.size() == 2 && uname() in d.members && d.members[0] < d.members[1]
+              && c == 'dm_' + d.members[0] + '__' + d.members[1]
+              && exists(userPath(d.members[0])) && exists(userPath(d.members[1])))
+          || (d.kind == 'group' && c.matches('^g_[a-z0-9]{6,30}$') && uname() in d.members && d.members.size() >= 2 && d.members.size() <= 60));
+    }
+    match /chats/{c} {
+      allow get: if authed() && (c == 'all' || resource == null || uname() in resource.data.members);
+      allow list: if authed() && (resource.data.kind == 'all' || uname() in resource.data.members);
+      allow create: if authed() && validChatNew(c, request.resource.data);
+      // a member writes the "last message" line; the group's creator (or a supervisor) renames it or changes who is in it
+      allow update: if (inChat(c) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['last', 'lastAt', 'lastBy'])
+                        && request.resource.data.lastBy == uname() && request.resource.data.lastAt == request.time && str(request.resource.data.last, 140))
+        || (resource.data.kind == 'group' && (resource.data.by == uname() || isManager()) && authed()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'members'])
+            && str(request.resource.data.name, 60) && request.resource.data.members is list
+            && request.resource.data.members.size() >= 2 && request.resource.data.members.size() <= 60);
+      allow delete: if false;
+
+      match /msgs/{m} {
+        allow read: if inChat(c);
+        allow create: if inChat(c) && request.resource.data.by == uname() && request.resource.data.at == request.time
+          && request.resource.data.keys().hasOnly(['at', 'ms', 'by', 'name', 'text'])
+          && str(request.resource.data.text, 1000) && request.resource.data.text.size() > 0 && request.resource.data.ms is number
+          && str(request.resource.data.name, 80);
+        allow update, delete: if false;
+      }
+    }
+
+    // Which in-app alerts a person wants. Only their own.
+    match /prefs/{u} {
+      allow get: if authed() && uname() == u;
+      allow create, update: if authed() && uname() == u && request.resource.data.keys().hasOnly(['off', 'updated'])
+        && request.resource.data.off is list && request.resource.data.off.size() <= 30 && request.resource.data.updated == request.time;
+    }
+
     match /{path=**} { allow read, write: if false; }
   }
 }

@@ -634,10 +634,10 @@
 <div class="xsheet hidden" id="xSheet"><div class="xcard" role="dialog" aria-modal="true"><div class="xhead"><h3 id="xTitle"></h3><button class="iconbtn sm" id="xClose" type="button" aria-label="Close" data-i18n-aria="close"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div><div id="xBody"></div></div></div>
 <div class="toast" id="toast"></div>
 
-<script src="firebase/config.js?v=26"></script>
-<script src="firebase/fbapi.js?v=26"></script>
-<script src="sync.js?v=26"></script>
-<script type="module" src="firebase/fbload.js?v=26"></script>
+<script src="firebase/config.js?v=27"></script>
+<script src="firebase/fbapi.js?v=27"></script>
+<script src="sync.js?v=27"></script>
+<script type="module" src="firebase/fbload.js?v=27"></script>
 <script>
 const HS = window.HoloulSync;
 
@@ -1844,7 +1844,7 @@ let dashLoading = null;
 function loadDash(){
   if(window.HoloulDash) return Promise.resolve(window.HoloulDash);
   if(!dashLoading) dashLoading = new Promise((res, rej) => {
-    const s = document.createElement('script'); s.src = 'dash.js?v=26';
+    const s = document.createElement('script'); s.src = 'dash.js?v=27';
     s.onload = () => res(window.HoloulDash); s.onerror = () => { dashLoading = null; rej(new Error('dash')); };
     document.head.appendChild(s);
   });
@@ -1861,7 +1861,8 @@ const FT_ICON = {
   purchasing:'<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h11L21 7H6"/>', reports:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   costs:'<circle cx="12" cy="12" r="9"/><path d="M14.5 9a2.5 2.5 0 0 0-2.5-1.5c-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1 2-2.5 2a2.5 2.5 0 0 1-2.5-1.5M12 6v1.5M12 16.5V18"/>',
   team:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>', monthly:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  newtask:'<path d="M12 5v14M5 12h14"/>'
+  newtask:'<path d="M12 5v14M5 12h14"/>',
+  messages:'<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z"/>'
 };
 function allFeatures(u){
   const p = u.perms || {}, mgr = isManagerUser(), out = [];
@@ -1879,6 +1880,8 @@ function allFeatures(u){
     out.push({id: 'procedures', icon: FT_ICON.procedures, title: t('prcTile'), sub: t('prcTileSub'), run: () => loadDash().then(D => D.procedurePicker()).catch(() => toast(t('noConnFirst')))});
     out.push({id: 'requests', icon: FT_ICON.requests, title: t('rqTile'), sub: t('rqTileSub'), run: () => loadDash().then(D => D.requestForm()).catch(() => toast(t('noConnFirst')))});
   }
+  // Messages (Firebase version only): the team conversation and direct messages
+  if(HS && HS.firebase) out.push({id: 'messages', icon: FT_ICON.messages, title: 'Messages', sub: 'Team chat and direct messages', go: 'messages'});
   return out;
 }
 const hiddenKey = () => 'holoul_hidden:' + me();

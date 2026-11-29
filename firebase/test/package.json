@@ -3,8 +3,8 @@
   "private": true,
   "description": "Tests for the Firebase version. Runs against the local Firestore + Auth emulators (no real project).",
   "scripts": {
-    "test": "firebase emulators:exec --project demo-holoul --config ../firebase.json \"node api.test.mjs && node tasks.test.mjs && node readings.test.mjs && node stock.test.mjs && node pm.test.mjs && node public.test.mjs\"",
-    "test:browser": "firebase emulators:exec --project demo-holoul --config ../firebase.json \"node browser.test.mjs\" && node browser.gas.test.mjs"
+    "test": "firebase emulators:exec --project demo-holoul --config ../firebase.json \"node api.test.mjs && node tasks.test.mjs && node readings.test.mjs && node stock.test.mjs && node pm.test.mjs && node public.test.mjs && node mx.test.mjs\"",
+    "test:browser": "firebase emulators:exec --project demo-holoul --config ../firebase.json \"node browser.test.mjs && node browser.mx.test.mjs\" && node browser.gas.test.mjs"
   },
   "devDependencies": {
     "firebase": "11.10.0",
