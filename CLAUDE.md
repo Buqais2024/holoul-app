@@ -31,7 +31,7 @@ strings are English-only unless asked otherwise.
 3. Backend and frontend ship **together** — a frontend that calls a route the deployed backend
    lacks is a broken app.
 4. Bump the version in **both** places when shipping: `CACHE` in `sw.js` and every `?v=N`
-   query string in `index.html` and `sw.js`. Current: **v27** on this branch (v26 is live), backend **20**.
+   query string in `index.html` and `sw.js`. Current: **v27** (live on main), backend **20**.
 
 ## Deploy procedure (Muaz does this, after approving)
 
@@ -133,7 +133,7 @@ project is still open: only Muaz should do it. Rollback = `config.js` back to `n
   `helpers.mjs`. Rule mutants should each fail a suite. Never edit `firestore.rules` to make a mutant: write it to
   `mutant.rules` with a `mutant.json` config pointing at it (both git-ignored), so a killed run leaves the real rules intact.
 
-## MaintainX-style redesign (2026-11-29, v27, Firebase only, uncommitted)
+## MaintainX-style redesign (2026-11-29, v27, Firebase only, live: rules published, on main as 59eb883)
 
 Muaz asked to follow MaintainX's page layout and sections, **keeping the app's own colours**. New things work only in the
 Firebase version (`FB()` in `dash.js` hides them when `config.js` is `null`; Code.gs has no routes for them).
