@@ -576,7 +576,7 @@
     const tasks = data ? data.tasks : [];
     const activeCount = tasks.filter(x => x.status === 'Open' || x.status === 'In progress').length;
     const vis = visible();
-    const navBtn = s => `<button type="button" data-sec="${s}" class="${s === section ? 'on' : ''}" title="${esc(t(TITLE[s]))}">${svg(s)}<span>${esc(t(TITLE[s]))}</span>${s === 'tasks' && activeCount ? `<span class="cnt">${activeCount}</span>` : ''}${s === 'requests' && data && data.pendingRequests ? `<span class="cnt">${data.pendingRequests}</span>` : ''}${s === 'purchasing' && data && data.pendingPOs ? `<span class="cnt">${data.pendingPOs}</span>` : ''}${s === 'messages' && msUnread() ? `<span class="cnt">${msUnread()}</span>` : ''}</button>`;
+    const navBtn = s => `<button type="button" data-sec="${s}" class="${s === section ? 'on' : ''}" title="${esc(t(TITLE[s]))}">${svg(s)}<span>${esc(t(TITLE[s]))}</span>${s === 'tasks' && activeCount ? `<span class="cnt">${activeCount}</span>` : ''}${s === 'requests' && data && data.pendingRequests ? `<span class="cnt">${data.pendingRequests}</span>` : ''}${s === 'purchasing' && data && data.pendingPOs ? `<span class="cnt">${data.pendingPOs}</span>` : ''}${s === 'messages' && msUnread() ? `<span class="cnt">${msUnread()}</span>` : ''}${s === 'team' && suData && suData.pending ? `<span class="cnt">${suData.pending}</span>` : ''}</button>`;
     const closed = lsGet('holoul_navclosed', {});
     const nav = GROUPS.map(([g, list]) => { const l = list.filter(s => vis.indexOf(s) >= 0); if (!l.length) return '';
       const shut = closed[g] && l.indexOf(section) < 0;
@@ -1841,11 +1841,12 @@
       <label for="stD">${esc(t('stDown'))}</label><input class="ffield" id="stD" inputmode="decimal" dir="ltr" maxlength="9" value="${r.downtimeRate || ''}">
       <label class="chkrow"><input type="checkbox" id="stP" ${r.publicForm ? 'checked' : ''}><span>${esc(t('stPublic'))}</span></label>
       <p class="hint">${esc(t('stPublicHint'))}</p><p class="mini">${esc(t('stPending', { n: r.publicPending }))}</p>
+      ${r.signupOpen !== undefined ? `<label class="chkrow"><input type="checkbox" id="stS" ${r.signupOpen ? 'checked' : ''}><span>${esc(t('stSignup'))}</span></label><p class="hint">${esc(t('stSignupHint'))}</p>` : ''}
       <div class="msg" id="stM"></div><button class="primary" type="submit">${esc(t('fSave'))}</button></form>`, '');
     $('stF').onsubmit = async ev => {
       ev.preventDefault();
       try {
-        const x = await HS.api('settingsSave', { settings: { laborRate: $('stL').value.trim(), downtimeRate: $('stD').value.trim(), publicForm: $('stP').checked } }, 30000);
+        const x = await HS.api('settingsSave', { settings: { laborRate: $('stL').value.trim(), downtimeRate: $('stD').value.trim(), publicForm: $('stP').checked, signupOpen: $('stS') ? $('stS').checked : undefined } }, 30000);
         if (!x || !x.ok) { $('stM').textContent = trErr(x && x.error) || t('needOnline'); return; }
         hideModal(); toast(t('saved')); coData = null; coErr = ''; render();
       } catch (err) { $('stM').textContent = apiErr(null, err); }
@@ -2275,6 +2276,7 @@
     if (FB() && teamTab === 'teams') return tabs + teamsTab();
     return tabs + `<div class="toolbar" style="justify-content:space-between"><span class="mini">${esc(t('dEmp'))}</span>
         <button type="button" class="btn pri" data-act="addEmp">${svg('plus', 2.4)}<span>${esc(t('dAddEmp'))}</span></button></div>
+      ${signupsCard()}
       <section class="dcard" style="margin-bottom:16px">${emp}</section>
       <section class="dcard"><h4>${esc(t('dPerf'))}</h4>${perf}</section>`;
   }
@@ -2282,6 +2284,72 @@
     const D = $('dash');
     D.querySelectorAll('[data-emp]').forEach(b => b.onclick = () => teamForm(teamData.employees[+b.dataset.emp]));
     const a = D.querySelector('[data-act="addEmp"]'); if (a) a.onclick = () => teamForm(null);
+    D.querySelectorAll('[data-suok]').forEach(b => b.onclick = () => signupApprove((suData.requests || []).find(r => r.username === b.dataset.suok)));
+    D.querySelectorAll('[data-suno]').forEach(b => b.onclick = () => signupDecline((suData.requests || []).find(r => r.username === b.dataset.suno)));
+  }
+  /* ---------- account requests (people who asked from the sign-in screen) ---------- */
+  Object.assign(I18N.en, {
+    suTitle: 'Account requests', suNone: 'No requests waiting.', suApprove: 'Approve', suDecline: 'Decline', suAsked: 'Asked for: {r}',
+    suApproveTitle: 'Approve account', suRole: 'Job', suReason: 'Reason (they see it when they try to sign in)', suDone: 'Account approved — {n} can sign in now',
+    suDeclined: 'Request declined', stSignup: 'Let new people ask for an account from the sign-in screen',
+    stSignupHint: 'They choose a username and PIN; nobody gets in until you approve the request on Teams / Users.'
+  });
+  let suData = null, suBusy = false;
+  function suPoll() {
+    if (!FB() || !isMgr() || suBusy) return;
+    suBusy = true;
+    const before = suData ? suData.pending : 0;
+    HS.api('signups', {}, 20000).then(r => { if (r && r.ok) { suData = r; if (r.pending !== before && !$('dash').classList.contains('hidden')) render(); } })
+      .catch(() => {}).finally(() => { suBusy = false; });
+  }
+  function signupsCard() {
+    if (!FB() || !isMgr()) return '';
+    if (!suData) { suPoll(); return ''; }
+    const pend = suData.requests.filter(r => r.status === 'Pending');
+    if (!pend.length) return '';
+    return `<section class="dcard" style="margin-bottom:16px;border-color:var(--accent)"><h4>${esc(t('suTitle'))}<span>${pend.length}</span></h4>
+      ${pend.map(r => `<div class="rprow"><div><b>${esc(r.name)}</b> <span class="eqno">${esc(r.username)}</span>
+        <small>${esc(t('suAsked', { r: roleName(r.role) }))}${r.phone ? ' · ' + esc(r.phone) : ''}${r.at ? ' · ' + esc(ago(r.at)) : ''}</small>${r.note ? `<small dir="auto">“${esc(r.note)}”</small>` : ''}</div>
+        <div class="dtools"><button type="button" class="btn pri" data-suok="${esc(r.username)}">${esc(t('suApprove'))}</button><button type="button" class="btn" data-suno="${esc(r.username)}">${esc(t('suDecline'))}</button></div></div>`).join('')}</section>`;
+  }
+  async function suDecide(body, msgId, okText) {
+    try {
+      const r = await HS.api('signupDecide', body, 30000);
+      if (!r || !r.ok) { $(msgId).textContent = trErr(r && r.error) || t('needOnline'); return false; }
+      hideModal(); toast(okText); suData = null; teamData = null; loadTeam(true); suPoll(); render();
+      return true;
+    } catch (e) { $(msgId).textContent = e.auth ? t('sessionExpired') : t('needOnline'); return false; }
+  }
+  function signupApprove(r) {
+    if (!r) return;
+    const roles = (teamData && teamData.roles) || ['Mech-Technician', 'Elec-Technician', 'Forklift Operator', 'Skid loader Operator', 'Supervisor', 'Operations Manager'];
+    showModal(`<h2>${esc(t('suApproveTitle'))}</h2><form class="tform" id="suF" autocomplete="off">
+      ${fld('suN', 'tName', r.name, { max: 80 })}
+      <p class="mini" style="margin:-6px 0 10px"><span class="eqno">${esc(r.username)}</span>${r.phone ? ' · ' + esc(r.phone) : ''}</p>
+      <label for="suR">${esc(t('suRole'))}</label><select class="ffield" id="suR">${roles.map(x => `<option value="${esc(x)}" ${x === r.role ? 'selected' : ''}>${esc(roleName(x))}</option>`).join('')}</select>
+      <label>${esc(t('dEmpPerms'))}</label>
+      <label class="chkrow"><input type="checkbox" id="suPT"><span>${esc(t('dPermTasks'))}</span></label>
+      <label class="chkrow"><input type="checkbox" id="suPE"><span>${esc(t('dPermEq'))}</span></label>
+      <label class="chkrow"><input type="checkbox" id="suPS"><span>${esc(t('dPermSp'))}</span></label>
+      <p class="hint">${esc(t('dPermMgr'))}</p>
+      <div class="msg" id="suM"></div><button class="primary" type="submit" id="suGo">${esc(t('suApprove'))}</button></form>`, '');
+    $('suF').onsubmit = async ev => {
+      ev.preventDefault(); $('suGo').disabled = true;
+      const ok = await suDecide({ username: r.username, approve: true, name: $('suN').value.trim(), role: $('suR').value,
+        perms: { tasks: $('suPT').checked, equipment: $('suPE').checked, spares: $('suPS').checked } }, 'suM', t('suDone', { n: $('suN').value.trim() || r.name }));
+      if (!ok && $('suGo')) $('suGo').disabled = false;
+    };
+  }
+  function signupDecline(r) {
+    if (!r) return;
+    showModal(`<h2>${esc(t('suDecline'))} — ${esc(r.name)}</h2><form class="tform" id="sdF" autocomplete="off">
+      <label for="sdR">${esc(t('suReason'))}</label><input class="ffield" id="sdR" dir="auto" maxlength="200">
+      <div class="msg" id="sdM"></div><button class="dangerbtn" type="submit" id="sdGo">${esc(t('suDecline'))}</button></form>`, '');
+    $('sdF').onsubmit = async ev => {
+      ev.preventDefault(); $('sdGo').disabled = true;
+      const ok = await suDecide({ username: r.username, approve: false, reason: $('sdR').value.trim() }, 'sdM', t('suDeclined'));
+      if (!ok && $('sdGo')) $('sdGo').disabled = false;
+    };
   }
   /** Employee form. Managers always have all rights; the own account cannot be deactivated or re-roled. */
   // operators get the equipment that goes with their role (same mapping as the backend)
@@ -3736,13 +3804,13 @@
   /** Keeps notifications and the messages badge fresh while the dashboard is open. */
   function mxStart() {
     if (!FB()) return;
-    alPoll(); msPoll();
+    alPoll(); msPoll(); suPoll();
     clearInterval(mxTimer);
     let tick = 0;
     mxTimer = setInterval(() => {
       if (document.visibilityState !== 'visible' || $('dash').classList.contains('hidden')) return;
       msPoll();
-      if (++tick % 4 === 0 || !alList) alPoll();
+      if (++tick % 4 === 0 || !alList) { alPoll(); suPoll(); }
     }, 15000);
   }
 
@@ -4006,7 +4074,7 @@
       rpData = null; rpErr = ''; rqData = null; rqErr = ''; scData = null; scErr = ''; scFrom = ''; scSel = ''; coData = null; coErr = ''; prcData = null; prcRuns = null; prcErr = ''; puData = null; puErr = ''; spData = null; spErr = ''; spSel = null; spStock = {}; spLowKeys = []; spVendors = []; pinfo = null; pinfoKey = ''; spShowDel = false; eqOffline = {}; dtData = null; dtKey = ''; pendingAsset = ''; pendingPart = null;
       teamData = null; teamErr = ''; peopleList = null; phState = { id: '', photos: null, err: '' };
       Object.keys(mx).forEach(k => { mx[k] = null; }); msChats = null; msSel = ''; msMsgs = null; msFor = ''; alList = null; clearInterval(mxTimer);
-      locSel = ''; locIn = ''; venSel = ''; tSel = ''; prioF = ''; typeF = ''; dueF = ''; teamTab = 'users';
+      suData = null; locSel = ''; locIn = ''; venSel = ''; tSel = ''; prioF = ''; typeF = ''; dueF = ''; teamTab = 'users';
     }
   };
 })();

@@ -286,6 +286,37 @@ await test('a phone: the menu tabs still work and the list shows its detail full
   await P.ctx.close();
 });
 
+await test('create an account: asked from the sign-in screen, approved on Teams / Users, then signed in', async () => {
+  const P = await phone();
+  await P.pg.goto(BASE + '/');
+  await P.pg.waitForSelector('#fbSignupBtn', { timeout: 15000 });
+  await P.pg.click('#fbSignupBtn');
+  await P.pg.fill('#fbSuName', 'Nour Hassan'); await P.pg.fill('#fbSuUser', 'Nour'); await P.pg.fill('#fbSuPin', '4321'); await P.pg.fill('#fbSuPin2', '4321');
+  await P.pg.selectOption('#fbSuRole', 'Elec-Technician'); await P.pg.fill('#fbSuPhone', '0500000000');
+  await shot(P.pg, '16-create-account');
+  await P.pg.click('#fbSuGo');
+  await P.pg.waitForFunction(() => /Request sent/.test(document.getElementById('msg').textContent), null, { timeout: 15000 });
+  assert.strictEqual(await P.pg.inputValue('#username'), 'nour');
+  await P.pg.fill('#pin', '4321'); await P.pg.click('#btn');
+  await P.pg.waitForFunction(() => /waiting for the supervisor/.test(document.getElementById('msg').textContent), null, { timeout: 15000 });
+  // the supervisor sees it on Teams / Users with a badge, and approves it
+  const { pg, errors } = S;
+  await pg.reload(); await dashLoaded(pg);
+  await pg.waitForSelector('#dash .dside [data-sec="team"] .cnt', { timeout: 15000 });
+  await go(pg, 'team');
+  await pg.click('[data-ttab="users"]').catch(() => {});
+  await pg.waitForSelector('[data-suok="nour"]', { timeout: 15000 });
+  await shot(pg, '17-account-requests');
+  await pg.click('[data-suok="nour"]'); await pg.waitForSelector('#suF');
+  await pg.check('#suPS'); await pg.click('#suGo');
+  await pg.waitForFunction(() => !document.querySelector('[data-suok="nour"]'), null, { timeout: 15000 });
+  await P.pg.fill('#pin', '4321'); await P.pg.click('#btn');
+  await P.pg.waitForSelector('#tiles .tile', { timeout: 20000 });
+  assert.deepStrictEqual(errors, []);
+  assert.deepStrictEqual(P.errors, []);
+  await P.ctx.close();
+});
+
 await browser.close();
 server.close();
 finish('MaintainX screens');

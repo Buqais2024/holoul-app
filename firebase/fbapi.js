@@ -218,7 +218,7 @@
       const wrong = async () => { await sleep(failDelay); return { ok: false, error: 'Wrong username or PIN' }; };
       if (!/^[a-z0-9._-]{3,30}$/.test(username)) return wrong();
       const l = await getDoc(ref('logins', username));
-      if (!l.exists()) return wrong();
+      if (!l.exists()) return signupState(username, pin, wrong);
       try {
         await sdk.signInWithEmailAndPassword(auth, mailFor(username, l.data().gen), passFor(pin));
       } catch (err) {
@@ -232,6 +232,92 @@
       if (!u.active) { await sdk.signOut(auth); return { ok: false, error: 'Account is inactive — contact your supervisor' }; }
       cachedMe = null;
       return { ok: true, token: 'firebase', expires: Date.now() + SESSION_DAYS * 864e5, user: publicUser(u) };
+    }
+
+    /* ---------- asking for an account (the supervisor approves it) ---------- */
+    const SIGNUP_ROLES = ['Mech-Technician', 'Elec-Technician', 'Forklift Operator', 'Skid loader Operator', 'Supervisor', 'Operations Manager'];
+    async function signupOpen() {
+      try { const s = await getDoc(ref('public', 'signup')); return !s.exists() || s.data().on !== false; } catch (err) { return false; }
+    }
+    /** Someone with no account yet signs in: tell them where their request stands. */
+    async function signupState(username, pin, wrong) {
+      try { await sdk.signInWithEmailAndPassword(auth, mailFor(username, 1), passFor(pin)); } catch (err) { return wrong(); }
+      let r = null;
+      try { const s = await getDoc(ref('signups', username)); r = s.exists() ? s.data() : null; } catch (err) { r = null; }
+      await sdk.signOut(auth);
+      if (r && r.status === 'Pending') return { ok: false, error: 'Your account request is waiting for the supervisor to approve it' };
+      if (r && r.status === 'Declined') return { ok: false, error: 'Your account request was declined' + (r.reason ? ': ' + r.reason : '') + ' — talk to your supervisor' };
+      return wrong();
+    }
+    async function signupRequest(f) {
+      f = f || {};
+      if ((await setupStatus()).open) throw new Error('This app is not set up yet — the supervisor does the first-time setup first');
+      if (!(await signupOpen())) throw new Error('Creating an account is switched off — ask your supervisor to add you');
+      const name = clean(f.name, 80), username = lc(f.username), pin = clean(f.pin, 8), phone = clean(f.phone, 30), note = clean(f.note, 300);
+      const role = SIGNUP_ROLES.indexOf(f.role) >= 0 ? f.role : '';
+      if (name.length < 3) throw new Error('Enter your full name');
+      if (!/^[a-z0-9._-]{3,30}$/.test(username)) throw new Error('Username: 3 to 30 letters, digits, dot, dash or underscore');
+      if (!/^\d{4,8}$/.test(pin)) throw new Error('PIN must be 4 to 8 digits');
+      if (!role) throw new Error('Choose your job');
+      if ((await getDoc(ref('logins', username))).exists()) throw new Error('This username is already used — choose another one');
+      let cred;
+      try { cred = await sdk.createUserWithEmailAndPassword(auth, mailFor(username, 1), passFor(pin)); }
+      catch (err) {
+        if (String(err && err.code) !== 'auth/email-already-in-use') throw err;
+        // the same person again (same PIN): send the request again; anyone else: the name is taken
+        try { cred = await sdk.signInWithEmailAndPassword(auth, mailFor(username, 1), passFor(pin)); }
+        catch (e) { throw new Error('This username is already used — choose another one'); }
+      }
+      try {
+        const old = await getDoc(ref('signups', username)).catch(() => null);
+        if (old && old.exists() && old.data().status === 'Approved') throw new Error('This username is already used — choose another one');
+        const b = writeBatch(db);
+        b.set(ref('signups', username), { username, name, role, phone, note, uid: cred.user.uid, gen: 1, status: 'Pending', decidedBy: '', decided: '',
+          reason: '', at: serverTimestamp() });
+        await b.commit();
+      } finally { await sdk.signOut(auth); cachedMe = null; }
+      return { ok: true, pending: true };
+    }
+    const signupOut = d => ({ username: d.username, name: d.name, role: d.role, phone: d.phone || '', note: d.note || '', status: d.status,
+                              reason: d.reason || '', decidedBy: d.decidedBy || '', at: d.at && d.at.toMillis ? d.at.toMillis() : 0 });
+    async function signupList(user) {
+      if (!isManager(user)) throw new Error('Only a supervisor can see account requests');
+      const list = (await getDocs(collection(db, 'signups'))).docs.map(d => signupOut(d.data())).sort((a, b) => b.at - a.at);
+      return { ok: true, requests: list, pending: list.filter(r => r.status === 'Pending').length, open: await signupOpen() };
+    }
+    /** Approve: the person becomes an employee with the role and rights the supervisor picks. Decline: with a reason. */
+    async function signupDecide(user, f) {
+      if (!isManager(user)) throw new Error('Only a supervisor can answer account requests');
+      f = f || {};
+      const username = lc(f.username);
+      const s = await getDoc(ref('signups', username || '-'));
+      if (!s.exists()) throw new Error('Request not found');
+      const r = s.data();
+      if (r.status !== 'Pending') throw new Error('This request was already answered');
+      const b = writeBatch(db);
+      if (!f.approve) {
+        const reason = clean(f.reason, 200);
+        b.set(ref('signups', username), Object.assign({}, r, { status: 'Declined', reason, decidedBy: user.username, decided: nowText() }));
+        await b.commit();
+        return { ok: true };
+      }
+      const role = clean(f.role, 60) || r.role;
+      if (EMPLOYEE_ROLES.indexOf(role) < 0) throw new Error('Choose a valid role');
+      if ((await getDoc(ref('logins', username))).exists()) throw new Error('This username is already used');
+      const p = f.perms || {}, perms = { tasks: !!p.tasks, equipment: !!p.equipment, spares: !!p.spares };
+      const users = await allUsers();
+      const id = await runTransaction(db, async tx => {
+        const c = await tx.get(ref('meta', 'counters'));
+        const n = Math.max((c.exists() && c.data().user) || 0, ...users.map(u => Number(String(u.id).replace(/\D/g, '')) || 0)) + 1;
+        tx.set(ref('meta', 'counters'), { user: n }, { merge: true });
+        return 'U' + String(n).padStart(3, '0');
+      });
+      b.set(ref('users', username), { id, name: clean(f.name, 80) || r.name, username, role, equipment: roleEquipment(role), active: true, perms,
+        uid: r.uid, gen: r.gen || 1, updated: serverTimestamp(), updatedBy: user.username });
+      b.set(ref('logins', username), { gen: r.gen || 1 });
+      b.set(ref('signups', username), Object.assign({}, r, { status: 'Approved', decidedBy: user.username, decided: nowText() }));
+      await b.commit();
+      return { ok: true, id };
     }
 
     async function logout() { cachedMe = null; await sdk.signOut(auth); return { ok: true }; }
@@ -2853,7 +2939,7 @@
       if (!isManager(user)) throw new Error('Only a supervisor can see the settings');
       const s = await settingsDoc();
       const publicPending = (await getDocs(collection(db, 'requests'))).docs.filter(d => d.data().by === '(public)' && d.data().status === 'Pending').length;
-      return Object.assign({ ok: true }, s, { publicPending, currency: 'SAR' });
+      return Object.assign({ ok: true }, s, { publicPending, currency: 'SAR', signupOpen: await signupOpen() });
     }
     function cleanRate(v) {
       if (v == null || String(v).trim() === '') return 0;
@@ -2869,6 +2955,7 @@
       if (f.downtimeRate !== undefined) s.downtimeRate = cleanRate(f.downtimeRate);
       if (f.publicForm !== undefined) s.publicForm = !!f.publicForm;
       const b = writeBatch(db);
+      if (f.signupOpen !== undefined) b.set(ref('public', 'signup'), { on: !!f.signupOpen });
       b.set(ref('settings', 'app'), Object.assign({}, s, stamp(user)));
       b.set(ref('public', 'form'), { on: s.publicForm });   // what the form itself may read (the rates stay private)
       await b.commit();
@@ -3381,6 +3468,10 @@
       voiceGet: b => withUser(u => voiceGet(u, b.url)),
       pushInbox: () => withUser(u => pushInbox(u)),
       taskHold: b => withUser(u => taskHold(u, b)),
+      signupStatus: async () => ({ ok: true, open: await signupOpen() }),
+      signupRequest: async b => signupRequest(b.request),
+      signups: () => withUser(u => signupList(u)),
+      signupDecide: b => withUser(u => signupDecide(u, b)),
       locations: () => withUser(() => locationList()),
       locationSave: b => withUser(u => locationSave(u, b.location)),
       categories: () => withUser(() => categoryList()),

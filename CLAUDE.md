@@ -31,7 +31,7 @@ strings are English-only unless asked otherwise.
 3. Backend and frontend ship **together** — a frontend that calls a route the deployed backend
    lacks is a broken app.
 4. Bump the version in **both** places when shipping: `CACHE` in `sw.js` and every `?v=N`
-   query string in `index.html` and `sw.js`. Current: **v27** (live on main), backend **20**.
+   query string in `index.html` and `sw.js`. Current: **v28** (live on main), backend **20**.
 
 ## Deploy procedure (Muaz does this, after approving)
 
@@ -146,6 +146,14 @@ Firebase version (`FB()` in `dash.js` hides them when `config.js` is `null`; Cod
   notifications bell (`alerts`, `prefs/`); report chart Created vs Completed, by work type, recent activity.
 - Tests: `firebase/test/mx.test.mjs` (emulator) and `browser.mx.test.mjs` (screens).
 - **The rules must be published before this frontend reaches `main`** (the new rules still accept the old app).
+
+## Create an account (v28, Firebase only)
+
+"New here? Create an account" under the sign-in form (`signupCard` in `fbload.js`). The person picks name, username, PIN,
+job, mobile, note; `signupRequest` makes their own `<username>@g1` sign-in account and writes `signups/<username>`
+(Pending). They cannot sign in until a supervisor approves it under Teams / Users → Account requests (`signupDecide`:
+job + rights; creates `users/` and `logins/`), or declines it with a reason they see at sign-in. On by default; switch in
+Settings (`public/signup`). Tests: `signup.test.mjs`, last test in `browser.mx.test.mjs`. Rules first, then `main`.
 
 ## Conventions
 

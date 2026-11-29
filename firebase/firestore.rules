@@ -668,6 +668,33 @@ service cloud.firestore {
       }
     }
 
+    // Asking for an account: the person makes their own sign-in account (<username>@g1), then leaves a request.
+    // Nothing else is open to them until a supervisor approves it (creates users/<username> and logins/<username>).
+    function signupOn() { return !exists(/databases/$(db)/documents/public/signup) || get(/databases/$(db)/documents/public/signup).data.on == true; }
+    match /public/signup {
+      allow get: if true;
+      allow create, update: if isManager() && request.resource.data.keys().hasOnly(['on']) && request.resource.data.on is bool;
+    }
+    match /signups/{u} {
+      allow get: if isManager() || (hasEmail() && uname() == u && resource.data.uid == request.auth.uid);
+      allow list: if isManager();
+      allow create, update: if hasEmail() && uname() == u && signupOn() && exists(setupPath())
+        && request.auth.token.email == u + '@g1.holoul.app' && request.resource.data.uid == request.auth.uid
+        && !exists(userPath(u)) && !exists(/databases/$(db)/documents/logins/$(u))
+        && (resource == null || (resource.data.uid == request.auth.uid && resource.data.status != 'Approved'))
+        && request.resource.data.keys().hasOnly(['username', 'name', 'role', 'phone', 'note', 'uid', 'gen', 'status', 'decidedBy', 'decided', 'reason', 'at'])
+        && request.resource.data.username == u && request.resource.data.gen == 1 && request.resource.data.status == 'Pending'
+        && request.resource.data.decidedBy == '' && request.resource.data.reason == '' && request.resource.data.at == request.time
+        && str(request.resource.data.name, 80) && request.resource.data.name.size() >= 3 && str(request.resource.data.phone, 30)
+        && str(request.resource.data.note, 300)
+        && request.resource.data.role in ['Mech-Technician', 'Elec-Technician', 'Forklift Operator', 'Skid loader Operator', 'Supervisor', 'Operations Manager'];
+      // the supervisor answers it (approving also creates users/<u> and logins/<u> in the same write)
+      allow update: if isManager() && resource.data.status == 'Pending' && request.resource.data.status in ['Approved', 'Declined']
+        && request.resource.data.decidedBy == uname()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedBy', 'decided', 'reason'])
+        && (request.resource.data.status == 'Declined' || getAfter(userPath(u)).data.uid == resource.data.uid);
+    }
+
     // Which in-app alerts a person wants. Only their own.
     match /prefs/{u} {
       allow get: if authed() && uname() == u;

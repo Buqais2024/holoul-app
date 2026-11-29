@@ -36,7 +36,7 @@ async function start() {
   const fb = window.HoloulFB.create({ sdk: Object.assign({}, authSdk, fsSdk), db, auth, creatorAuth, shrink: window.HoloulFB.canvasShrink() });
   window.HoloulFBApi = fb;
   window.__holoulFB.resolve(fb);
-  const ready = () => { mediaLinks(fb); firstSetup(fb); importer(fb); signOutHook(fb); };
+  const ready = () => { mediaLinks(fb); firstSetup(fb).then(() => signupCard(fb)); importer(fb); signOutHook(fb); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
 }
 
@@ -101,6 +101,53 @@ async function firstSetup(fb) {
     if (u) u.value = r.user.username;
     const m = document.getElementById('msg');
     if (m) m.textContent = 'Setup done. Sign in with your new username and PIN.';
+  };
+}
+
+/* ---------- a new person asks for an account; the supervisor approves it on the Team page ---------- */
+async function signupCard(fb) {
+  const form = document.getElementById('form');
+  if (!form || document.getElementById('fbSetup') || document.getElementById('fbSignupBtn')) return;
+  const st = await fb.call({ action: 'signupStatus' }).catch(() => null);
+  if (!st || !st.ok || !st.open) return;
+  const roles = ['Mech-Technician', 'Elec-Technician', 'Forklift Operator', 'Skid loader Operator', 'Supervisor', 'Operations Manager'];
+  const label = r => (typeof window.roleName === 'function' ? window.roleName(r) : r);
+  const btn = el('button', { type: 'button', className: 'ghostbtn', id: 'fbSignupBtn', textContent: 'New here? Create an account' });
+  btn.style.cssText = 'display:block;width:100%;margin-top:12px';
+  const card = el('form', { className: 'card top-accent hidden', id: 'fbSignup', autocomplete: 'off' }, `
+    <h3 style="margin:0 0 6px">Create an account</h3>
+    <p class="pendnote" style="margin:0 0 10px">Your supervisor checks the request and gives you access. You can sign in once it is approved.</p>
+    <label for="fbSuName">Full name</label><input class="field" id="fbSuName" maxlength="80" dir="auto" required>
+    <label for="fbSuUser">Username</label><input class="field" id="fbSuUser" maxlength="30" autocapitalize="none" spellcheck="false" required>
+    <p class="pendnote" style="margin:-4px 0 8px">3 to 30 letters or digits (dot, dash and underscore allowed). You sign in with it.</p>
+    <label for="fbSuPin">PIN (4 to 8 digits)</label><input class="field" id="fbSuPin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" required>
+    <label for="fbSuPin2">PIN again</label><input class="field" id="fbSuPin2" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" required>
+    <label for="fbSuRole">Your job</label><select class="field" id="fbSuRole" required><option value="">Choose…</option>${roles.map(r => `<option value="${r}">${label(r)}</option>`).join('')}</select>
+    <label for="fbSuPhone">Mobile (optional)</label><input class="field" id="fbSuPhone" type="tel" dir="ltr" maxlength="30">
+    <label for="fbSuNote">Note for the supervisor (optional)</label><input class="field" id="fbSuNote" maxlength="300" dir="auto">
+    <button class="primary" type="submit" id="fbSuGo">Send request</button>
+    <button class="ghostbtn" type="button" id="fbSuCancel" style="display:block;width:100%;margin-top:8px">Back to sign in</button>
+    <div class="msg" id="fbSuMsg" role="alert"></div>`);
+  card.style.marginTop = '14px';
+  form.after(btn); btn.after(card);
+  const q = id => card.querySelector('#' + id);
+  btn.onclick = () => { card.classList.remove('hidden'); form.classList.add('hidden'); btn.classList.add('hidden'); q('fbSuName').focus(); };
+  q('fbSuCancel').onclick = () => { card.classList.add('hidden'); form.classList.remove('hidden'); btn.classList.remove('hidden'); };
+  card.onsubmit = async e => {
+    e.preventDefault();
+    const msg = q('fbSuMsg');
+    if (!/^\d{4,8}$/.test(q('fbSuPin').value)) { msg.textContent = 'PIN must be 4 to 8 digits'; return; }
+    if (q('fbSuPin').value !== q('fbSuPin2').value) { msg.textContent = 'The two PINs are not the same'; return; }
+    if (!navigator.onLine) { msg.textContent = 'Needs internet'; return; }
+    msg.textContent = 'Sending…'; q('fbSuGo').disabled = true;
+    const r = await fb.call({ action: 'signupRequest', request: { name: q('fbSuName').value, username: q('fbSuUser').value, pin: q('fbSuPin').value,
+      role: q('fbSuRole').value, phone: q('fbSuPhone').value, note: q('fbSuNote').value } }).catch(err => ({ ok: false, error: String(err && err.message || err) }));
+    q('fbSuGo').disabled = false;
+    if (!r || !r.ok) { msg.textContent = (r && r.error) || 'Something went wrong'; return; }
+    const u = document.getElementById('username'); if (u) u.value = q('fbSuUser').value.trim().toLowerCase();
+    card.remove(); btn.remove(); form.classList.remove('hidden');
+    const m = document.getElementById('msg');
+    if (m) m.textContent = 'Request sent. You can sign in once your supervisor approves it.';
   };
 }
 

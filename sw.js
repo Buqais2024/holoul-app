@@ -3,11 +3,11 @@
 // - Fonts are kept on the phone after the first visit.
 // - Android: uploads waiting changes in the background, even after the app is closed (Background Sync).
 // - Phone notifications: new task assigned / task done (Web Push).
-importScripts('firebase/config.js?v=27', 'sync.js?v=27');
+importScripts('firebase/config.js?v=28', 'sync.js?v=28');
 
-const CACHE = 'holoul-v27';
+const CACHE = 'holoul-v28';
 const FONTS = 'holoul-fonts';
-const SHELL = ['./', 'index.html', 'sync.js?v=27', 'dash.js?v=27', 'qr.js?v=27', 'firebase/config.js?v=27', 'firebase/fbapi.js?v=27', 'firebase/fbload.js?v=27', 'manifest.json', 'icon.svg', 'icon-512.png', 'apple-touch-icon.png', 'badge-96.png'];
+const SHELL = ['./', 'index.html', 'sync.js?v=28', 'dash.js?v=28', 'qr.js?v=28', 'firebase/config.js?v=28', 'firebase/fbapi.js?v=28', 'firebase/fbload.js?v=28', 'manifest.json', 'icon.svg', 'icon-512.png', 'apple-touch-icon.png', 'badge-96.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)

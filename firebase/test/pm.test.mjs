@@ -211,7 +211,7 @@ await test('report: work orders, workload, downtime, parts; CSV; e-mail explains
 });
 await test('settings: rates and the public form switch, supervisors only (app and database)', async () => {
   const { sup, at } = await plant();
-  assert.deepStrictEqual(ok(await sup.call('settings')), { ok: true, laborRate: 0, downtimeRate: 0, publicForm: false, publicPending: 0, currency: 'SAR' });
+  assert.deepStrictEqual(ok(await sup.call('settings')), { ok: true, laborRate: 0, downtimeRate: 0, publicForm: false, publicPending: 0, currency: 'SAR', signupOpen: true });
   assert.match((await sup.call('settingsSave', { settings: { laborRate: '-5' } })).error, /from 0 to 100000/);
   const s = ok(await sup.call('settingsSave', { settings: { laborRate: '45,5', downtimeRate: 300, publicForm: true } }));
   assert.deepStrictEqual([s.laborRate, s.downtimeRate, s.publicForm], [45.5, 300, true]);
